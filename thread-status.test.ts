@@ -520,3 +520,39 @@ it("lists more children for Ultrastatus than for Status", () => {
   expect(rows(ultra)).toHaveLength(ULTRA_CHILD_ROWS_MAX);
   expect(ultra).toContain("- 3 more not listed");
 });
+
+it("forgets a report from before the thread's latest context clear, and the reply it came from", async () => {
+  const cleared = { id: "e1", seq: 9, createdAt: 0, type: "thread/context/cleared", threadId: "t1", scope: {}, data: {} };
+  let clear: typeof cleared | null = null;
+  const { bb, harness } = createFakePluginHost({
+    sdk: {
+      threads: {
+        output: async () => ({ output: report }),
+        events: {
+          // The clear, and no turn finished since: the last reply is the old conversation's.
+          list: async ({ types }: { types?: readonly string[] }) => (clear !== null && types?.includes("thread/context/cleared") ? [clear] : []),
+        },
+      },
+    },
+  });
+  const monitor = createThreadStatus(bb, () => {});
+  await harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "t1" }), lastAssistantText: report });
+  expect((await monitor.get("t1", false))?.report?.goal).toBe("Ship the UI.");
+  clear = { ...cleared, createdAt: Date.now() + 1 };
+  // Cleared outside jb-flow (`bb thread clear`): the stored record still exists but no longer counts.
+  expect(await monitor.get("t1", false)).toBeNull();
+  expect(await monitor.get("t1")).toBeNull();
+});
+
+it("scopes a request after a context clear to the work since, and marks the children from before", () => {
+  const clear = { seq: 42, at: Date.UTC(2026, 10, 30, 12, 0) };
+  const text = statusRequest("", "thr_parent", [child({ beforeClear: true })], 0, null, clear);
+  expect(text.indexOf("last cleared at 2026-11-30 12:00 UTC (event 42)")).toBeGreaterThan(DEFAULT_STATUS_PROMPT.length);
+  // Before the children: it narrows them.
+  expect(text.indexOf("(event 42)")).toBeLessThan(text.indexOf("This thread has child threads"));
+  expect(text).toContain("`bb thread log thr_parent --json --after-seq 42 --all`");
+  expect(text).toContain("jq '[.[] | select(.type == \"thread/context/cleared\")] | last | .seq'");
+  expect(text).toContain("started before the clear");
+  expect(ultrastatusRequest("", "thr_parent", [], 0, "new", clear)).toContain("(event 42)");
+  expect(statusRequest("", "thr_parent", [], 0, null, null)).toBe(DEFAULT_STATUS_PROMPT);
+});

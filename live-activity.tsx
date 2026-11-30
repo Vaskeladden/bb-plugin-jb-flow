@@ -499,6 +499,8 @@ function AutoPromptMenu({
 
 /** A status report older than this asks to be refreshed. */
 const STATUS_OUTDATED_MS = 6 * 3_600_000;
+/** How long Clear waits for its confirming second click. */
+export const CLEAR_CONFIRM_MS = 4_000;
 
 export function ActivityCard({
   threadId,
@@ -520,8 +522,7 @@ export function ActivityCard({
   onRequestUltrastatus,
   onRequestDonkey,
   onRequestRevise,
-  parked,
-  onTogglePark,
+  onClear,
   archiveTone,
   onArchive,
   autoContinue,
@@ -548,9 +549,8 @@ export function ActivityCard({
   onRequestDonkey?: () => Promise<void>;
   /** Asks the agent to have a model of the other family review its plan (Codex for Claude, Fable 5.2 for the rest), then continue. */
   onRequestRevise?: () => Promise<void>;
-  /** Parked by you: out of Needs me and the other lists until it runs again (undefined while loading). */
-  parked?: boolean;
-  onTogglePark?: (parked: boolean) => Promise<void>;
+  /** Clears the agent's context, like /clear: a fresh start in the same thread. Asks for a second click first. */
+  onClear?: () => Promise<void>;
   /** Shown for a Ready thread, and highlighted for a Done one: archiving is one tap, also on a phone. */
   archiveTone?: "ready" | "done";
   onArchive?: () => Promise<void>;
@@ -575,6 +575,13 @@ export function ActivityCard({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [togglingContinue, setTogglingContinue] = useState(false);
+  // Clear wipes the agent's memory, so the first click only asks; a second within CLEAR_CONFIRM_MS clears.
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearingContext, setClearingContext] = useState(false);
+  const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (confirmTimer.current) clearTimeout(confirmTimer.current);
+  }, []);
   const detailsId = useId();
   const tasks = activityTasks(data);
   const count = tasks.length;
@@ -620,7 +627,7 @@ export function ActivityCard({
       setRequesting(false);
     }
   };
-  // Archive and Park sit in the heading, so a failure is said there, also with the monitor collapsed.
+  // Archive and Clear sit in the heading, so a failure is said there, also with the monitor collapsed.
   const runAction = async (action: () => Promise<void>, failure: string) => {
     setActionError(null);
     try {
@@ -628,6 +635,26 @@ export function ActivityCard({
     } catch (error) {
       const reason = error instanceof Error ? error.message.trim() : "";
       setActionError(reason ? `${failure}: ${reason}` : `${failure}. Try again.`);
+    }
+  };
+  const pressClear = async () => {
+    if (!onClear || clearingContext) return;
+    if (confirmTimer.current) clearTimeout(confirmTimer.current);
+    confirmTimer.current = null;
+    if (!confirmClear) {
+      setConfirmClear(true);
+      confirmTimer.current = setTimeout(() => {
+        confirmTimer.current = null;
+        setConfirmClear(false);
+      }, CLEAR_CONFIRM_MS);
+      return;
+    }
+    setConfirmClear(false);
+    setClearingContext(true);
+    try {
+      await runAction(onClear, "Could not clear the thread");
+    } finally {
+      setClearingContext(false);
     }
   };
   const requestStatus = () => send(onRequestStatus, "Could not request status. Try again.");
@@ -761,15 +788,19 @@ export function ActivityCard({
             Revise
           </button>
         )}
-        {!running && onTogglePark && parked !== undefined && (
+        {!running && onClear && (
           <button
             type="button"
-            className="jf-monitor-update jf-monitor-update-quiet"
-            aria-pressed={parked}
-            onClick={() => void runAction(() => onTogglePark(!parked), parked ? "Could not unpark the thread" : "Could not park the thread")}
-            title={parked ? "Bring the thread back into Needs me, Autopilot or Ready" : "Put the thread aside: it leaves Needs me and the other lists until it runs again"}
+            className={confirmClear ? "jf-monitor-update" : "jf-monitor-update jf-monitor-update-quiet"}
+            disabled={clearingContext}
+            onClick={() => void pressClear()}
+            title={
+              confirmClear
+                ? "Click again to wipe the agent's memory of this thread"
+                : "Wipe the agent's memory of this thread and start it fresh, like /clear. Child threads, code, pull requests and the chat stay. Asks you to click again first"
+            }
           >
-            {parked ? "Unpark" : "Park"}
+            {clearingContext ? "Clearing…" : confirmClear ? "Clear context?" : "Clear"}
           </button>
         )}
         {!collapsed && (
@@ -1126,7 +1157,6 @@ export function ActivityCard({
 type Wakeups = {
   autoContinue: { enabled: boolean; scheduledAt: number | null };
   watches: { kind: "ci" | "release"; key: string; label: string }[];
-  parked?: boolean;
   state?: string | null;
 };
 
@@ -1157,14 +1187,7 @@ function useWakeups(threadId: string, enabled: boolean) {
     },
     [rpc, threadId],
   );
-  const park = useCallback(
-    async (next: boolean) => {
-      const { parked } = await rpc.call("thread_park", { threadId, parked: next });
-      setState((current) => (current ? { ...current, parked } : current));
-    },
-    [rpc, threadId],
-  );
-  return { state, toggle, cancel, park };
+  return { state, toggle, cancel };
 }
 
 export function LiveActivityBanner({
@@ -1253,8 +1276,9 @@ export function LiveActivityBanner({
       onRequestRevise={async () => {
         await rpc.call("thread_revise_request", { threadId });
       }}
-      parked={wakeups.state ? (wakeups.state.parked ?? false) : undefined}
-      onTogglePark={wakeups.park}
+      onClear={async () => {
+        await rpc.call("thread_clear", { threadId });
+      }}
       archiveTone={wakeups.state?.state === "done" ? "done" : wakeups.state?.state === "ready" ? "ready" : undefined}
       onArchive={async () => {
         await sdk.threads.archive({ threadId });

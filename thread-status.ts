@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { lastReply, turnReply } from "./turn-reply.ts";
+import { beforeClear, latestClear } from "./context-clear.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -255,7 +256,9 @@ export function createThreadStatus(bb: BbPluginApi, changed: () => void) {
     const parsed = threadStatusSchema.safeParse(
       await bb.storage.kv.get(key(id)),
     );
-    return parsed.success && parsed.data.threadId === id ? parsed.data : null;
+    if (!parsed.success || parsed.data.threadId !== id) return null;
+    // A record from before the thread's latest context clear describes a conversation its agent no longer has.
+    return beforeClear(parsed.data.latestAt, await latestClear(bb.sdk.threads, id)) ? null : parsed.data;
   };
   const serial = <T>(id: string, work: () => Promise<T>): Promise<T> => {
     const result = (pending.get(id) ?? Promise.resolve())
@@ -287,12 +290,14 @@ export function createThreadStatus(bb: BbPluginApi, changed: () => void) {
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) =>
     capture(thread.id, lastAssistantText).then(() => {}),
   );
-  bb.events.on("thread.deleted", ({ thread }) =>
-    serial(thread.id, async () => {
-      if (!disposed) await bb.storage.kv.delete(key(thread.id));
-    }),
-  );
+  const forget = (id: string) =>
+    serial(id, async () => {
+      if (!disposed) await bb.storage.kv.delete(key(id));
+    });
+  bb.events.on("thread.deleted", ({ thread }) => forget(thread.id));
   return {
+    /** Drops the thread's record: it was deleted, or its context was cleared. */
+    forget,
     /** Records a reply written elsewhere for this thread: a background copy's status report. */
     record: (id: string, reply: string) => store(id, async () => reply),
     get: (id: string, refresh = true) =>

@@ -238,9 +238,6 @@ export function createAwaiting(bb: BbPluginApi, changed: () => void) {
   const getPromised = async () => (await kv.get<Record<string, number>>("promised")) ?? {};
   const setPromised = flag("promised");
   const getWaiting = async () => (await kv.get<Record<string, number>>("waitingOthers")) ?? {};
-  // Parked by you: out of every state list until it runs again or you unpark it.
-  const getParked = async () => (await kv.get<Record<string, number>>("parked")) ?? {};
-  const setParked = flag("parked");
   const setWaiting = flag("waitingOthers");
   const apply = async (threadId: string, flags: { asks: boolean; promised: boolean; waiting: boolean }) => {
     await set(threadId, flags.asks);
@@ -273,15 +270,19 @@ export function createAwaiting(bb: BbPluginApi, changed: () => void) {
     const { waiting } = await laneSections(bb);
     if (waiting && current.sectionId === waiting) await bb.sdk.threads.update({ threadId: thread.id, sectionId: null });
   });
-  const clear = async ({ thread }: { thread: { id: string } }) => {
-    declared.delete(thread.id);
-    await set(thread.id, false);
-    await setPromised(thread.id, false);
-    await setWaiting(thread.id, false);
-    await setParked(thread.id, false);
+  /** Drops what the thread's last turn said: it runs again, was archived, or its context was cleared. */
+  const forget = async (threadId: string) => {
+    declared.delete(threadId);
+    await set(threadId, false);
+    await setPromised(threadId, false);
+    await setWaiting(threadId, false);
   };
-  bb.events.on("thread.active", clear);
-  bb.events.on("thread.archived", clear);
+  bb.events.on("thread.active", ({ thread }) => forget(thread.id));
+  bb.events.on("thread.archived", ({ thread }) => forget(thread.id));
+  // Park is gone (replaced by Clear); its old flags mean nothing now.
+  void Promise.resolve()
+    .then(() => kv.delete("parked"))
+    .catch(() => undefined);
 
   // Classify threads that went idle before the plugin was watching.
   bb.background.service("awaiting-backfill", {
@@ -319,5 +320,5 @@ export function createAwaiting(bb: BbPluginApi, changed: () => void) {
     }
   }
 
-  return { all: get, promised: getPromised, waitingOthers: getWaiting, parked: getParked, park: setParked, prune, declare };
+  return { all: get, promised: getPromised, waitingOthers: getWaiting, forget, prune, declare };
 }

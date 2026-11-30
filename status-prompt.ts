@@ -1,3 +1,4 @@
+import type { ContextClear } from "./context-clear";
 import { idleFor, THREAD_STATE_LABEL, type ThreadStateId } from "./thread-states";
 
 /** Longest prompt Update status or Donkey may send into a thread (the thread_reply contract). */
@@ -218,12 +219,14 @@ export type ChildThread = {
   latest: string;
   /** When it last reported or replied; null when it never did. */
   heardAt: number | null;
+  /** Started before the asked thread's latest context clear: part of the old job unless still running. */
+  beforeClear?: boolean;
 };
 
 /** Most child threads a status request lists; the rest are counted. */
 export const CHILD_ROWS_MAX = 30;
 // Those that wait for me first; finished ones are the first to be left out.
-const CHILD_ORDER: readonly ThreadStateId[] = ["needs", "running", "autopilot", "parked", "ready", "done"];
+const CHILD_ORDER: readonly ThreadStateId[] = ["needs", "running", "autopilot", "ready", "done"];
 const brief = (text: string, max: number) => {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
@@ -243,6 +246,7 @@ function childrenList(parentId: string, children: readonly ChildThread[], now: n
   const row = (child: ChildThread) => {
     const parts = [`${child.id} "${brief(child.title, 70) || "Untitled"}"`, `${THREAD_STATE_LABEL[child.state]} (${brief(child.reason, 90)})`];
     if (child.under !== null) parts.push(`started from ${child.under}`);
+    if (child.beforeClear) parts.push("started before the clear");
     if (child.state !== "done") {
       if (child.goal) parts.push(`Goal: ${brief(child.goal, 110)}`);
       if (child.next) parts.push(`Next: ${brief(child.next, 130)}`);
@@ -326,6 +330,24 @@ export function statusBoardSection(title: string): string {
 }
 
 /**
+ * What a status request adds when the thread's context was cleared: the job
+ * starts at the latest clear. It names the thread by id, not `--self`, so it
+ * holds in a background copy too, and it comes before the other sections
+ * because it narrows all of them.
+ */
+export function clearedSection(threadId: string, clear: ContextClear): string {
+  const at = new Date(clear.at).toISOString().slice(0, 16).replace("T", " ");
+  return [
+    "---",
+    "",
+    `This thread's context was last cleared at ${at} UTC (event ${clear.seq}): its agent started fresh there, and so does this report.`,
+    `- Read only what came after it: \`bb thread log ${threadId} --json --after-seq ${clear.seq} --all\`. If it was cleared again since, the latest clear wins; this prints its event number: \`bb thread log ${threadId} --json --all | jq '[.[] | select(.type == "thread/context/cleared")] | last | .seq'\``,
+    "- The goal is what I asked after the clear. Work, decisions and child threads from before it are out of scope, unless I named them again after the clear or a child is still running. Where the request says to use the whole thread, it means everything since the clear.",
+    "- Child threads marked «started before the clear» belong to the old job, and so does every archived child thread started before it.",
+  ].join("\n");
+}
+
+/**
  * What the Status button sends: the report prompt, plus the child threads when
  * the thread has any, plus the board update when it has a status board
  * (`board` is its title; null without one).
@@ -336,8 +358,9 @@ export function statusRequest(
   children: readonly ChildThread[],
   now: number = Date.now(),
   board: string | null = null,
+  clear: ContextClear | null = null,
 ): string {
-  const sections = [childrenSection(parentId, children, now), board === null ? "" : statusBoardSection(board)];
+  const sections = [clear === null ? "" : clearedSection(parentId, clear), childrenSection(parentId, children, now), board === null ? "" : statusBoardSection(board)];
   return [statusPrompt(setting), ...sections.filter((section) => section !== "")].join("\n\n");
 }
 
@@ -386,8 +409,13 @@ export function ultrastatusRequest(
   children: readonly ChildThread[],
   now: number = Date.now(),
   board: BoardMode | null = null,
+  clear: ContextClear | null = null,
 ): string {
-  const sections = [board === null ? "" : ultrastatusBoardSection(board), ultrastatusChildrenSection(parentId, children, now)];
+  const sections = [
+    clear === null ? "" : clearedSection(parentId, clear),
+    board === null ? "" : ultrastatusBoardSection(board),
+    ultrastatusChildrenSection(parentId, children, now),
+  ];
   return [ultrastatusPrompt(setting), ...sections.filter((section) => section !== "")].join("\n\n");
 }
 

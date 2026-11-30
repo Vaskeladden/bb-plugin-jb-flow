@@ -6,6 +6,7 @@
 // is read together with the turn's latest message that does.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { parseStatusReport } from "./thread-status.ts";
+import { outputSinceClear } from "./context-clear.ts";
 
 type Message = { turnId: string | null; seq: number; text: string };
 
@@ -56,8 +57,7 @@ export async function turnReply(bb: BbPluginApi, threadId: string, last: string 
   return withEarlierReply(assistantMessages(timeline), last);
 }
 
-/** threads.output, read through turnReply. */
+/** threads.output since the thread's latest context clear, read through turnReply. */
 export async function lastReply(bb: BbPluginApi, threadId: string, signal?: AbortSignal): Promise<string | null> {
-  const output = await bb.sdk.threads.output({ threadId, signal }).catch(() => null);
-  return turnReply(bb, threadId, output?.output ?? null, signal);
+  return turnReply(bb, threadId, await outputSinceClear(bb.sdk.threads, threadId, signal), signal);
 }

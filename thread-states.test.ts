@@ -38,9 +38,6 @@ describe("threadState: one state per thread, by precedence", () => {
     const cases: Array<[string, ThreadStateThread, ThreadStateFacts, string]> = [
       ["declared needs + busy", busy, facts({ awaiting: { t: NOW } }), "running"],
       ["busy + red PR", busy, facts({ threadPrs: { t: [pr("checks_failed")] } }), "running"],
-      ["parked + asked you", idle, facts({ parked: { t: NOW }, awaiting: { t: NOW } }), "parked"],
-      ["parked + red PR", idle, facts({ parked: { t: NOW }, threadPrs: { t: [pr("checks_failed")] } }), "parked"],
-      ["parked + busy", busy, facts({ parked: { t: NOW } }), "running"],
       ["nothing pending + clean git", idle, facts({ clean: { t: NOW } }), "done"],
       ["merged PR + clean git", idle, facts({ clean: { t: NOW }, threadPrs: { t: [pr("none", "merged")] } }), "done"],
       ["merged PR + unmerged work", idle, facts({ threadPrs: { t: [pr("none", "merged")] } }), "ready"],

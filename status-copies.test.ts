@@ -44,3 +44,19 @@ it("tells the agent where to read a report it never saw before an answer to it",
   expect(prefix).toContain("14:05 UTC");
   expect(prefix).toContain("`bb thread output thr_copy01`");
 });
+
+it("drops a copy's report when the thread's context was cleared after it was asked", async () => {
+  let clearedAt: number | null = null;
+  const { bb, harness } = createFakePluginHost({ pluginId: "jb-flow" });
+  harness.sdk.stub("plugins.callRpc", async () => ({ ok: true, copyId: "thr_copy01" }));
+  harness.sdk.stub("threads.events.list", async ({ threadId }: { threadId: string }) =>
+    threadId === "thr_main" && clearedAt !== null ? [{ id: "e1", seq: 7, createdAt: clearedAt, type: "thread/context/cleared", threadId, scope: {}, data: {} }] : [],
+  );
+  const recorded: string[] = [];
+  const copies = createStatusCopies(bb, async (sourceId) => void recorded.push(sourceId));
+  expect(await copies.start("thr_main", "Status please", "status")).toBe(true);
+  clearedAt = Date.now() + 1;
+  await harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_copy01" }), lastAssistantText: report });
+  expect(recorded).toEqual([]);
+  expect(await copies.latest("thr_main")).toBeNull();
+});

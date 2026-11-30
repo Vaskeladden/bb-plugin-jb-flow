@@ -16,6 +16,7 @@ export default defineConfig({
       "live-activity.ui.test.tsx",
       "thread-status.test.ts",
       "status-copies.test.ts",
+      "server-clear.test.ts",
       "thread-states.test.ts",
       "section-order.test.ts",
       "palette.ui.test.tsx",

@@ -17,7 +17,7 @@
 
 Each can be switched in the plugin settings:
 
-- A restyled bb interface, a thread monitor with the agent's latest status report, and expanded, resizable plan reviews are on by default.
+- A restyled bb interface, a thread monitor with the agent's latest status report, and expanded, resizable plan reviews are on by default. The monitor's **Clear** starts a thread over like `/clear`: the agent forgets the conversation, jb-flow drops its watches and saved report, and later status requests cover only the work since; child threads, code, pull requests and the chat stay.
 - Send "continue" after a Claude Code usage limit resets: per thread in the thread monitor, with a default in settings (off).
 - Wake threads waiting for a release once a release PR merges and its workflows finish (per-project JSON config).
 

@@ -3,6 +3,7 @@ import { sectionOnWake, sectionSnoozedFrom } from "./snooze-section";
 import { automationCreator, sectionForNewThread, type AutomationOrigin } from "./spawn-section";
 import { createWorkspaceStorage } from "./workspace-storage";
 import { lastReply } from "./turn-reply";
+import { beforeClear, latestClear, outputSinceClear } from "./context-clear";
 import { workspaceSchema, workspaceStateSchema } from "./workspaces";
 import { createThreadStatus, threadStatusSchema } from "./thread-status";
 import { copyAnswerPrefix, createStatusCopies } from "./status-copies";
@@ -114,8 +115,6 @@ const stateSchema = z.object({
   promised: z.record(z.string(), z.number()),
   /** Idle threads whose next step is someone else's (thread id → since). */
   waitingOthers: z.record(z.string(), z.number()),
-  /** Threads you parked: shown as Parked, in no other state (thread id → since). */
-  parked: z.record(z.string(), z.number()).optional(),
   /** Idle threads with no uncommitted or unmerged git work (thread id → checked at). */
   clean: z.record(z.string(), z.number()).optional(),
   /** Your order for non-lane sections (section ids); unlisted ones follow by creation. */
@@ -153,7 +152,6 @@ export const rpcContract = defineRpcContract({
     output: z.object({
       autoContinue: z.object({ enabled: z.boolean(), scheduledAt: z.number().nullable() }),
       watches: z.array(z.object({ kind: z.enum(["ci", "release"]), key: z.string(), label: z.string() })),
-      parked: z.boolean().optional(),
       /** The thread's one state, as the sidebar shows it (Archive shows for ready and done). */
       state: z.string().nullable().optional(),
     }),
@@ -162,9 +160,10 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: z.string(), sectionId: z.string().nullable(), via: z.string().max(40) }),
     output: z.object({ ok: z.boolean() }),
   },
-  thread_park: {
-    input: z.object({ threadId: z.string(), parked: z.boolean() }),
-    output: z.object({ parked: z.boolean() }),
+  thread_clear: {
+    // The monitor's Clear: bb wipes the agent's context, and jb-flow forgets what it kept about the old conversation.
+    input: z.object({ threadId: z.string() }),
+    output: z.object({ ok: z.boolean() }),
   },
   wakeup_cancel: {
     input: z.object({ threadId: z.string(), kind: z.enum(["ci", "release"]), key: z.string() }),
@@ -627,8 +626,7 @@ export default async function plugin(bb: BbPluginApi) {
     // Only for a snooze that ran out; cancelling one puts the thread back where it was.
     const { waiting } = reason === "due" ? await laneSections(bb) : { waiting: null };
     if (waiting) {
-      const output = await bb.sdk.threads.output({ threadId }).catch(() => ({ output: null }));
-      if (waitsOnOthers(output.output ?? "")) restoreTo = waiting;
+      if (waitsOnOthers((await outputSinceClear(bb.sdk.threads, threadId)) ?? "")) restoreTo = waiting;
     }
     await moveThread(threadId, restoreTo, reason === "due" ? "snooze ended" : "unsnoozed");
     if (reason === "due") {
@@ -808,6 +806,22 @@ export default async function plugin(bb: BbPluginApi) {
   const awaiting = createAwaiting(bb, changed);
   const gitClean = createGitClean(bb, changed, reads);
 
+  /**
+   * After a context clear: forget what jb-flow kept about the old
+   * conversation. What the last turn asked or promised, the queued "continue",
+   * the CI, run and release watches (a fresh agent could not act on their
+   * news) and the saved status reports. Tags, workspace, snooze, section, PR
+   * links and the auto-continue switch stay: they are about the thread, not
+   * the conversation.
+   */
+  async function forgetConversation(threadId: string) {
+    await awaiting.forget(threadId);
+    await watchers.forgetThread(threadId);
+    await threadStatus.forget(threadId);
+    await statusCopies.forget(threadId);
+    changed();
+  }
+
   /** Watch every open PR the thread created; fall back to its branch PR. */
   async function watchThreadCi(
     threadId: string,
@@ -868,9 +882,9 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       for (let index = 0; index < candidates.length; index += 8) {
         await Promise.all(
           candidates.slice(index, index + 8).map(async ({ thread }) => {
-            const output = await bb.sdk.threads.output({ threadId: thread.id }).catch(() => ({ output: null }));
+            const output = await outputSinceClear(bb.sdk.threads, thread.id);
             // The ask is at the end of the message: show its last meaningful lines.
-            const ask = (output.output ?? "")
+            const ask = (output ?? "")
               .split("\n")
               .map((line) => line.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`>#]+/g, "").trim())
               .filter((line) => line.length > 0 && !/^\d{1,2}[./]\d{1,2}[./]\d{2,4}|^\d{4}-\d{2}-\d{2}|^stamped/i.test(line))
@@ -987,16 +1001,15 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
 
   /** The facts the sidebar reads a thread's state from. */
   async function stateFacts(): Promise<ThreadStateFacts> {
-    const [awaitingAll, watching, promised, waitingOthers, parked, clean, threadPrs] = await Promise.all([
+    const [awaitingAll, watching, promised, waitingOthers, clean, threadPrs] = await Promise.all([
       awaiting.all(),
       watchingByThread(),
       awaiting.promised(),
       awaiting.waitingOthers(),
-      awaiting.parked(),
       gitClean.all(),
       prTracker.byThread(),
     ]);
-    return { awaiting: awaitingAll, watching, promised, waitingOthers, parked, clean, threadPrs };
+    return { awaiting: awaitingAll, watching, promised, waitingOthers, clean, threadPrs };
   }
 
   /** One thread's state with the same facts the sidebar uses. */
@@ -1008,11 +1021,11 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
 
   /** Every live thread started from this one, at any depth, with its state and last report. */
 
-  // The title of the thread's status board (the genui plugin keeps it), so
-  // Update status brings the board up to date too. Null without a board, or
-  // when genui is not installed or does not answer: the report goes out as before.
-  const boardVersionsSchema = z.object({ versions: z.array(z.object({ title: z.string() }).passthrough()) }).passthrough();
-  async function statusBoardTitle(threadId: string): Promise<string | null> {
+  // The newest version of the thread's status board (the genui plugin keeps
+  // it), so Update status brings the board up to date too. Null without a board,
+  // or when genui is not installed or does not answer: the report goes out as before.
+  const boardVersionsSchema = z.object({ versions: z.array(z.object({ title: z.string(), at: z.number().optional() }).passthrough()) }).passthrough();
+  async function statusBoard(threadId: string): Promise<{ title: string; at: number | null } | null> {
     try {
       const { versions } = await bb.sdk.plugins.callRpc({
         pluginId: "genui",
@@ -1020,7 +1033,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
         input: { threadId, id: null },
         outputSchema: boardVersionsSchema,
       });
-      return versions.at(-1)?.title ?? null;
+      const newest = versions.at(-1);
+      return newest ? { title: newest.title, at: newest.at ?? null } : null;
     } catch (cause) {
       bb.log.info(`status: no status board read for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`);
       return null;
@@ -1044,7 +1058,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       }
     }
     if (found.length === 0) return [];
-    const facts = await stateFacts();
+    const [facts, clear] = await Promise.all([stateFacts(), latestClear(bb.sdk.threads, parentId)]);
     const now = Date.now();
     return Promise.all(
       found.map(async (thread) => {
@@ -1059,6 +1073,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
           blocked: saved?.report?.blocked ?? "",
           latest: saved?.latest ?? "",
           heardAt: saved ? saved.latestAt : null,
+          ...(beforeClear(thread.createdAt, clear) ? { beforeClear: true } : {}),
         };
       }),
     );
@@ -1070,7 +1085,6 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       awaiting: await awaiting.all(),
       promised: await awaiting.promised(),
       waitingOthers: await awaiting.waitingOthers(),
-      parked: await awaiting.parked(),
       clean: await gitClean.all(),
       sectionOrder: (await bb.storage.kv.get<string[]>("sectionOrder")) ?? [],
       sectionProjects: (await bb.storage.kv.get<Record<string, string>>("sectionProjects")) ?? {},
@@ -1105,16 +1119,17 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
         scheduledAt: await watchers.autoContinueAt(threadId),
       },
       watches: await watchers.wakeupsFor(threadId),
-      parked: threadId in (await awaiting.parked()),
       state: await stateOfThread(threadId),
     }),
     thread_move: async ({ threadId, sectionId, via }) => {
       await moveThread(threadId, sectionId, via);
       return { ok: true };
     },
-    thread_park: async ({ threadId, parked }) => {
-      await awaiting.park(threadId, parked);
-      return { parked };
+    thread_clear: async ({ threadId }) => {
+      // bb refuses a thread that is not idle or failed; then this throws and nothing here changes.
+      await bb.sdk.threads.clearContext({ threadId });
+      await forgetConversation(threadId);
+      return { ok: true };
     },
     wakeup_cancel: async ({ threadId, kind, key }) => {
       await watchers.cancelWakeup(threadId, kind, key);
@@ -1152,9 +1167,10 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     archive: ({ threadIds }) => archive(threadIds),
     thread_status: ({ threadId, refresh }) => threadStatus.get(threadId, refresh),
     thread_preview: async ({ threadId }) => {
-      const [output, outline] = await Promise.all([
+      const [output, outline, clear] = await Promise.all([
         lastReply(bb, threadId).then((output) => ({ output })),
         bb.sdk.threads.conversationOutline({ threadId }).catch(() => ({ items: [] as Array<{ role: string; preview: string }> })),
+        latestClear(bb.sdk.threads, threadId),
       ]);
       const reply = output.output ?? "";
       // Markdown → plain text for one-line display.
@@ -1178,7 +1194,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
         .slice(0, 4)
         .join(" ");
       return {
-        goal: field("Goal") || plain(userItems[0]?.preview ?? "").slice(0, 300),
+        // The first prompt is the goal, unless the context was cleared since: the outline can't say where that was.
+        goal: field("Goal") || (clear === null ? plain(userItems[0]?.preview ?? "").slice(0, 300) : ""),
         done: field("Done"),
         next: field("Next"),
         blocked: field("Blocked"),
@@ -1234,12 +1251,18 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       return { ok: true };
     },
     thread_status_request: async ({ threadId, kind, board, inChat }) => {
-      const children = await childThreads(threadId);
-      const values = await settings.get();
+      const [children, values, clear, current] = await Promise.all([
+        childThreads(threadId),
+        settings.get(),
+        latestClear(bb.sdk.threads, threadId),
+        statusBoard(threadId),
+      ]);
+      // A board from before the thread's latest context clear is the old job's: Ultrastatus starts a new one, Status leaves it alone.
+      const oldBoard = current !== null && current.at !== null && beforeClear(current.at, clear);
       const text =
         kind === "ultra"
-          ? ultrastatusRequest(values.ultrastatusPrompt, threadId, children, Date.now(), board ?? null)
-          : statusRequest(values.statusPrompt, threadId, children, Date.now(), await statusBoardTitle(threadId));
+          ? ultrastatusRequest(values.ultrastatusPrompt, threadId, children, Date.now(), board === "update" && oldBoard ? "new" : (board ?? null), clear)
+          : statusRequest(values.statusPrompt, threadId, children, Date.now(), current === null || oldBoard ? null : current.title, clear);
       if (inChat !== true && (await statusCopies.start(threadId, text, kind))) return { ok: true, children: children.length, inCopy: true };
       await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
       return { ok: true, children: children.length, inCopy: false };
@@ -1570,8 +1593,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     if (thread !== null && thread.status === "idle") {
       const cacheKey = `${thread.id}:${thread.updatedAt}`;
       if (decisionCache?.key !== cacheKey) {
-        const output = await bb.sdk.threads.output({ threadId: thread.id }).catch(() => ({ output: null }));
-        decisionCache = { key: cacheKey, options: parseDecisionOptions(output.output ?? "") };
+        decisionCache = { key: cacheKey, options: parseDecisionOptions((await outputSinceClear(bb.sdk.threads, thread.id)) ?? "") };
       }
       options = decisionCache.options;
     }
@@ -1820,7 +1842,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
                       : thread.sectionId === null && !watching[thread.id] && settled && Date.now() - thread.updatedAt > 2 * 3_600_000
                         ? "done"
                         : "lane";
-              const output = await bb.sdk.threads.output({ threadId: thread.id }).catch(() => ({ output: null }));
+              const output = await outputSinceClear(bb.sdk.threads, thread.id);
               rows.push({
                 id: thread.id,
                 title: thread.title,
@@ -1832,7 +1854,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
                 openPrs: open.map((pr) => `${pr.repo.split("/")[1]}#${pr.number}:${pr.attention}`),
                 prs: prs.length,
                 idleHours: Math.round((Date.now() - thread.updatedAt) / 3_600_000),
-                tail: (output.output ?? "").trim().slice(-1500),
+                tail: (output ?? "").trim().slice(-1500),
               });
             }
             return { exitCode: 0, stdout: JSON.stringify(rows) };
