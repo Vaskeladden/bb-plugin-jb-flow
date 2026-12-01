@@ -3,6 +3,7 @@
   --jf-progress-done: var(--success, oklch(0.72 0.15 150));
   --jf-progress-doing: var(--primary);
   --jf-progress-waiting: var(--warning, oklch(0.78 0.15 75));
+  --jf-progress-auto: oklch(0.7 0.12 240);
   --jf-progress-rainbow: linear-gradient(90deg, #ff5f6d, #ffb347, #f7e463, #5fd38d, #4fc3f7, #8c7bff, #ff6ec7, #ff5f6d);
   display: grid;
   gap: 6px;
@@ -54,6 +55,27 @@
 .jf-progress-row[data-tone="todo"] .jf-progress-label { color: var(--muted-foreground); }
 .jf-progress-row[data-here] .jf-progress-label { font-weight: 600; }
 
+/* A step that happens by itself (CI, an automatic merge, a timer): the whole bar breathes in calm blue. */
+.jf-progress-row[data-tone="auto"]:not([data-working]) .jf-progress-fill {
+  background: var(--jf-progress-auto);
+  animation: jf-progress-breathe 2.4s ease-in-out infinite;
+}
+.jf-progress-row[data-tone="auto"]:not([data-working]) .jf-progress-label,
+.jf-progress-row[data-tone="auto"]:not([data-working]) .jf-progress-status { color: var(--jf-progress-auto); }
+@keyframes jf-progress-breathe {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.75; }
+}
+
+/* A step that waits for the reader's answer: an amber outline on an empty bar, a raised hand and bold words. */
+.jf-progress-row[data-tone="you"]:not([data-working]) .jf-progress-bar {
+  background: transparent;
+  outline: 2px solid var(--jf-progress-waiting);
+  outline-offset: -2px;
+}
+.jf-progress-row[data-tone="you"]:not([data-working]) .jf-progress-label { font-weight: 700; }
+.jf-progress-row[data-tone="you"]:not([data-working]) .jf-progress-status { color: var(--jf-progress-waiting); font-weight: 600; }
+
 /* A child thread working right now: the bar and the words shimmer in rainbow colours. */
 .jf-progress-row[data-working] .jf-progress-fill {
   min-width: 18%;
@@ -77,6 +99,7 @@
   to { background-position: 200% 50%; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .jf-progress-row[data-tone="auto"]:not([data-working]) .jf-progress-fill { animation: none; opacity: 0.5; }
   .jf-progress-row[data-working] .jf-progress-fill,
   .jf-progress-row[data-working] .jf-progress-label,
   .jf-progress-row[data-working] .jf-progress-status,

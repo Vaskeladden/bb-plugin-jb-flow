@@ -300,6 +300,9 @@ it("a report with nothing pending is done, not Needs me, unless it asks a decisi
   const offers = parseStatusReport("**Goal:** Ship\n\n**Done:** Built\n\n**Next:** Nothing pending.\n\n### Next steps\n> **Path forward:** Optional\n> 1. Tidy up · nice", 1);
   expect(reportsNothingPending(offers)).toBe(true);
   expect(reportsNothingPending(parseStatusReport("**Goal:** A\n\n**Done:** B\n\n**Next:** Merge the PR", 1))).toBe(false);
+  // Work left that runs on its own is not finished work.
+  const runsOnItsOwn = parseStatusReport("**Goal:** Ship\n\n**Done:** Built\n\n**Next:** CI merges it by itself today. Nothing needs you.", 1);
+  expect(reportsNothingPending(runsOnItsOwn)).toBe(false);
   expect(reportsNothingPending(null)).toBe(false);
 });
 
@@ -560,4 +563,16 @@ it("scopes a request after a context clear to the work since, and marks the chil
 it("hides the child thread ids of a Progress block in the latest-reply preview", () => {
   const status = recordThreadStatus("t1", "```progress\n[██████░░░░] Import   60%  {thr_abc123}\n```", null, 1);
   expect(status?.latest).toBe("progress [██████░░░░] Import 60%");
+});
+
+it("the report prompts ask for «by itself» and «needs you» lines, and «Nothing pending» only when the goal is met", () => {
+  for (const prompt of [DEFAULT_STATUS_PROMPT, DEFAULT_ULTRASTATUS_PROMPT]) {
+    expect(prompt).toContain("by itself · 8 Dec");
+    expect(prompt).toMatch(/\]\s+\w+ D\s{3}needs you/);
+    expect(prompt).toContain('the status "needs you"');
+    expect(prompt).toContain("Nothing needs you.");
+    expect(prompt).toContain("only when the goal is met");
+  }
+  const parent = statusRequest("", "thr_parent", [child({ id: "thr_kid" })]);
+  expect(parent).toContain("«by itself»");
 });

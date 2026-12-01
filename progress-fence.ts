@@ -3,8 +3,10 @@
 // with that child's id in braces ("{thr_abc123}"). The chat draws the block
 // itself (progress-fence-view.tsx): real bars, one colour per state instead of
 // a code highlighter's guesses, and a moving rainbow on the line of a child
-// that is working right now, so the parent's status says whether to act or
-// wait. The thread monitor reads its milestones through the same parser.
+// that is working right now. A step that will happen without the reader
+// ("by itself": CI, an automatic merge, a timer) breathes in calm blue, and a
+// step that waits for the reader ("needs you") is an amber outline with a
+// raised hand, so the parent's status says whether to act or wait. The thread monitor reads its milestones through the same parser.
 
 /** The fence language a status report's Progress block uses. */
 export const PROGRESS_FENCE_LANGUAGE = "progress";
@@ -12,8 +14,16 @@ export const PROGRESS_FENCE_LANGUAGE = "progress";
 const THREAD_TAG = /\s*\{(thr_[A-Za-z0-9_-]+)\}/g;
 const BAR_LINE = /^\s*\[([█▓▒░]+)\]\s+(.+?)\s*$/;
 
-/** What a milestone's colour says: finished, moving, stuck, or not begun. */
-export type ProgressTone = "done" | "doing" | "waiting" | "todo";
+/**
+ * What a milestone's colour says: finished, moving, happening without the
+ * reader (auto), waiting for the reader's answer (you), stuck, or not begun.
+ */
+export type ProgressTone = "done" | "doing" | "auto" | "you" | "waiting" | "todo";
+
+const NEEDS_YOU = /\bneeds? (?:you|me)\b|\byour (?:turn|answer|call)\b/i;
+const BY_ITSELF = /\b(?:by itself|on its own|auto(?:matic(?:ally)?)?|by themselves|on their own)\b/i;
+/** The raised hand a "needs you" line starts with; the view draws its own. */
+const RAISED_HAND = /^\s*✋\uFE0F?\s*/u;
 
 export type ProgressRow =
   | {
@@ -37,7 +47,9 @@ export function stripThreadTags(line: string): string {
 
 function toneOf(percent: number, status: string): ProgressTone {
   if (percent >= 100 || /\bdone\b/i.test(status)) return "done";
-  if (/\b(?:wait\w*|block\w*|stuck|paused|asleep|needs? (?:me|you))\b/i.test(status)) return "waiting";
+  if (NEEDS_YOU.test(status)) return "you";
+  if (BY_ITSELF.test(status)) return "auto";
+  if (/\b(?:wait\w*|block\w*|stuck|paused|asleep)\b/i.test(status)) return "waiting";
   return percent > 0 ? "doing" : "todo";
 }
 
@@ -62,13 +74,15 @@ export function parseProgressLine(raw: string): ProgressRow {
   let label = columns[0]!;
   let status = columns.slice(1).join(" ");
   if (columns.length === 1) {
-    const tail = /\s+(\d+(?:\.\d+)?%.*|done)$/i.exec(rest);
+    const tail = /\s+(\d+(?:\.\d+)?%.*|done|by itself.*|needs? (?:you|me).*)$/i.exec(rest);
     if (tail) {
       label = rest.slice(0, tail.index);
       status = tail[1]!;
     }
   }
-  return { kind: "bar", label: label.trim(), status: status.trim(), percent, tone: toneOf(percent, status), here, threadIds };
+  const tone = toneOf(percent, status);
+  if (tone === "you") label = label.replace(RAISED_HAND, "");
+  return { kind: "bar", label: label.trim(), status: status.trim(), percent, tone, here, threadIds };
 }
 
 /** Split a Progress block into its rows. */

@@ -37,3 +37,27 @@ it("draws a ```progress block as coloured bars and shimmers the line of a child 
   expect(rows[1]!.querySelector(".jf-progress-status")?.textContent).toBe("working");
   expect(document.querySelector(".jf-progress-note")?.textContent).toBe("1 of 3 child threads done");
 });
+
+it("fills a «by itself» line in blue, outlines a «needs you» line with a raised hand, and lets the rainbow win", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const app = await loadPluginApp(() => import("./app"));
+  const fence = app.codeFenceRenderers.find((slot) => slot.id === "progress")!;
+  const code = [
+    "[░░░░░░░░░░] CI and merge   by itself · 8 Dec",
+    "[░░░░░░░░░░] ✋ Pick the name   needs you",
+    "[░░░░░░░░░░] Release   by itself  {thr_busy}",
+  ].join("\n");
+  renderSlot(fence, { code, language: "progress", status: "closed", index: 0, message: {} as never, Original: () => null }, {
+    sidebarThreads: { status: "ready", threads: [thread("thr_busy", "active")], projects: [], sections: [] },
+  });
+  const rows = Array.from(document.querySelectorAll<HTMLElement>(".jf-progress-row"));
+  expect(rows.map((row) => row.dataset.tone)).toEqual(["auto", "you", "auto"]);
+  const fill = (row: HTMLElement) => row.querySelector<HTMLElement>(".jf-progress-fill")!.style.width;
+  expect(fill(rows[0]!)).toBe("100%");
+  expect(rows[0]!.querySelector(".jf-progress-status")?.textContent).toBe("by itself · 8 Dec");
+  expect(fill(rows[1]!)).toBe("0%");
+  expect(rows[1]!.querySelector(".jf-progress-label")?.textContent).toBe("✋ Pick the name");
+  expect(rows[1]!.querySelector(".jf-progress-status")?.textContent).toBe("needs you");
+  expect(rows[2]!.hasAttribute("data-working")).toBe(true);
+  expect(rows[2]!.querySelector(".jf-progress-status")?.textContent).toBe("working");
+});
