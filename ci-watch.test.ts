@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CI_TIMEOUT_MS, logTargetOf, NO_CHECKS_AFTER_MS, parseWaitCiArgs, stepCiWatch, type CiWatch } from "./ci-watch.ts";
+import { CI_TIMEOUT_MS, EARLY_FAILURE_ADVICE as ADVICE, failureId, logTargetOf, NO_CHECKS_AFTER_MS, parseWaitCiArgs, stepCiWatch, type CiWatch } from "./ci-watch.ts";
 import { checksVerdict, type PrDetail, type PrLight, type Verdict } from "./hub-model.ts";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
@@ -125,7 +125,7 @@ const lintFailedEarly: Verdict = { kind: "pending", pending: 40, waitingFor: "re
 
 test("early failure: wakes a checks watch at once with the head and the failed job's log", () => {
   const step = stepCiWatch(watch({ watchFor: "checks" }), pr({ counts: running }), lintFailedEarly, "sam", NOW);
-  assert.deepEqual(step.notes, ["Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished. Fix and push, or call wait_for_ci with early_failure: false to wait for Merge Gate."]);
+  assert.deepEqual(step.notes, [`Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished. ${ADVICE}`]);
   assert.equal(step.done, true);
   assert.equal(step.report, true);
   assert.equal(step.logOf, lint);
@@ -149,23 +149,47 @@ test("early failure on a 'both' watch reports once, then listens quietly for rev
 test("early failure without a known gate names the unfinished checks, or none, and a job in two suites once", () => {
   const unknown: Verdict = { ...lintFailedEarly, gates: [] } as Verdict;
   const step = stepCiWatch(watch({ watchFor: "checks" }), pr({ counts: running }), unknown, "sam", NOW);
-  assert.deepEqual(step.notes, ["Early failure on web-app#12 at abc1234: Lint failed; 40 checks not finished. Fix and push, or call wait_for_ci with early_failure: false to wait for the required checks."]);
+  assert.deepEqual(step.notes, [`Early failure on web-app#12 at abc1234: Lint failed; 40 checks not finished. ${ADVICE}`]);
   // Required checks unreadable and nothing left running: no «0 checks» clause.
   const twice: Verdict = { kind: "pending", pending: 0, waitingFor: "the base branch's required checks (could not read them)", failed: [lint, { ...lint, url: "https://github.com/acme/web-app/actions/runs/78/job/2" }], gates: [] };
   const none = stepCiWatch(watch({ watchFor: "checks" }), pr({ counts: { total: 10, pending: 0, failed: 2, passed: 8 } }), twice, "sam", NOW);
-  assert.deepEqual(none.notes, ["Early failure on web-app#12 at abc1234: Lint failed. Fix and push, or call wait_for_ci with early_failure: false to wait for the required checks."]);
+  assert.deepEqual(none.notes, [`Early failure on web-app#12 at abc1234: Lint failed. ${ADVICE}`]);
 });
 
-test("early failure, called again on the same head: wakes on the same failure (the message says how not to); with early_failure false it waits", () => {
+test("called again after an early failure: no wake on the old failure, a wake on a later one (only it named), and a re-run that fails again counts", () => {
   const first = stepCiWatch(watch({ watchFor: "checks", headSha: null }), pr({ counts: running }), lintFailedEarly, "sam", NOW);
   assert.equal(first.done, true);
-  assert.match(first.notes[0]!, /early_failure: false to wait for Merge Gate\.$/);
-  // wait_for_ci again: a fresh watch, same head, same failure.
-  const again = stepCiWatch(watch({ watchFor: "checks", headSha: null, since: NOW + 300_000 }), pr({ counts: running }), lintFailedEarly, "sam", NOW + 300_000);
-  assert.equal(again.done, true);
-  assert.deepEqual(again.notes, first.notes);
-  const waiting = stepCiWatch(watch({ watchFor: "checks", headSha: null, since: NOW + 300_000, earlyFailure: false }), pr({ counts: running }), lintFailedEarly, "sam", NOW + 300_000);
+  assert.deepEqual(first.watch.reported, { headSha: "abc1234def", checks: [failureId(lint)] });
+  // wait_for_ci again: a fresh watch that carries what was reported on this head (watchers.ts).
+  const rearmed = watch({ watchFor: "checks", headSha: null, since: NOW + 60_000, reported: first.watch.reported! });
+  const quiet = stepCiWatch(rearmed, pr({ counts: running }), lintFailedEarly, "sam", NOW + 60_000);
+  assert.equal(quiet.report, false);
+  // A job the gate waits for fails later: wake, naming only the new one, with its log.
+  const build = { name: "Build", conclusion: "failure", url: "https://github.com/acme/web-app/actions/runs/77/job/3" };
+  const later: Verdict = { ...lintFailedEarly, failed: [lint, build] } as Verdict;
+  const woke = stepCiWatch(quiet.watch, pr({ counts: { ...running, failed: 2 } }), later, "sam", NOW + 120_000);
+  assert.deepEqual(woke.notes, [`Early failure on web-app#12 at abc1234: Build failed; Merge Gate not finished. ${ADVICE}`]);
+  assert.equal(woke.logOf, build);
+  assert.deepEqual(woke.watch.reported?.checks, [failureId(lint), failureId(build)]);
+  // Lint re-run and failed again: another job, so it is new.
+  const rerun = { ...lint, url: "https://github.com/acme/web-app/actions/runs/77/job/4" };
+  const again = stepCiWatch({ ...rearmed, reported: woke.watch.reported! }, pr({ counts: running }), { ...lintFailedEarly, failed: [rerun, build] } as Verdict, "sam", NOW + 180_000);
+  assert.match(again.notes[0]!, /: Lint failed;/);
+  // A required check failing after the re-arm still gives the failed verdict.
+  const required = stepCiWatch(quiet.watch, pr({ counts: running }), failed, "sam", NOW + 120_000);
+  assert.match(required.notes[0]!, /^❌ CI failed on web-app#12/);
+  // early_failure false waits for the verdict.
+  const waiting = stepCiWatch(watch({ watchFor: "checks", headSha: null, since: NOW + 300_000, earlyFailure: false }), pr({ counts: running }), later, "sam", NOW + 300_000);
   assert.equal(waiting.report, false);
+});
+
+test("failures reported on an old head are dropped once the head moves", () => {
+  const rearmed = watch({ watchFor: "checks", headSha: null, reported: { headSha: "abc1234def", checks: [failureId(lint)] } });
+  const pushed = stepCiWatch(rearmed, pr({ counts: running, headSha: "fff0000aaa" }), lintFailedEarly, "sam", NOW);
+  assert.deepEqual(pushed.notes, [`Early failure on web-app#12 at fff0000: Lint failed; Merge Gate not finished. ${ADVICE}`]);
+  assert.deepEqual(pushed.watch.reported, { headSha: "fff0000aaa", checks: [failureId(lint)] });
+  const pending0 = stepCiWatch(rearmed, pr({ headSha: "fff0000aaa" }), pending, "sam", NOW);
+  assert.equal(pending0.watch.reported, undefined);
 });
 
 test("wait-ci CLI: flags and the thread, --no-early-failure anywhere", () => {
@@ -217,6 +241,6 @@ test("early failure: a cancelled run does not wake, and a new push starts over o
   assert.equal(stale.watch.since, NOW + 60_000);
   // The new head's own failure wakes, with its sha.
   const fresh = stepCiWatch(stale.watch, pushed, verdictOf(pushed, read("fff0000aaa", "failure")), "sam", NOW + 120_000);
-  assert.deepEqual(fresh.notes, ["Early failure on web-app#12 at fff0000: Lint failed; Merge Gate not finished. Fix and push, or call wait_for_ci with early_failure: false to wait for Merge Gate."]);
+  assert.deepEqual(fresh.notes, [`Early failure on web-app#12 at fff0000: Lint failed; Merge Gate not finished. ${ADVICE}`]);
   assert.equal(fresh.logOf?.url, lint.url);
 });

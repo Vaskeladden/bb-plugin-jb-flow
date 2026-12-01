@@ -27,7 +27,18 @@ export type CiWatch = {
    * (`wait_for_ci` `early_failure`). Absent (watches stored before the option) means on.
    */
   earlyFailure?: boolean;
+  /** Failed check runs already reported early on this head; a watch wakes early only on others. */
+  reported?: ReportedFailures;
 };
+
+/**
+ * The failed check runs a thread was told about early, on one head of one PR. Kept after its
+ * watch ends (watchers.ts `ciReported`), so calling wait_for_ci again wakes only on a new failure;
+ * dropped when the head moves or the PR closes.
+ */
+export type ReportedFailures = { headSha: string; checks: string[] };
+/** A failed check run's identity: a re-run is a new job (another details URL), so failing again counts as new. */
+export const failureId = (check: FailedCheck) => `${check.name}\n${check.url ?? ""}`;
 
 export type CiStep = {
   notes: string[];
@@ -59,6 +70,10 @@ export function stepCiWatch(input: CiWatch, light: PrLight, verdict: Verdict, me
   // A new push restarts the checks; keep waiting on the new head.
   if (watch.headSha !== null && watch.headSha !== light.headSha) watch.since = now;
   watch.headSha = light.headSha;
+  // Failures reported on another head say nothing about this one.
+  if (watch.reported && watch.reported.headSha !== light.headSha) delete watch.reported;
+  const told = new Set(watch.reported?.checks ?? []);
+  const newFailures = verdict.kind === "pending" ? verdict.failed.filter((check) => !told.has(failureId(check))) : [];
 
   if (!done && watch.watchFor !== "reviews") {
     let concluded = false;
@@ -66,10 +81,11 @@ export function stepCiWatch(input: CiWatch, light: PrLight, verdict: Verdict, me
       notes.push(verdictText(light, verdict));
       if (verdict.kind === "failed") logOf = verdict.blocking.find((check) => check.url) ?? null;
       concluded = true;
-    } else if (verdict.kind === "pending" && verdict.failed.length > 0 && watch.earlyFailure !== false) {
+    } else if (verdict.kind === "pending" && newFailures.length > 0 && watch.earlyFailure !== false) {
       // A job failed while the gate still runs: wake now with its log, not when the gate finishes.
-      notes.push(earlyFailureText(watch, light, verdict));
-      logOf = verdict.failed.find((check) => check.url) ?? null;
+      notes.push(earlyFailureText(watch, light, verdict, newFailures));
+      logOf = newFailures.find((check) => check.url) ?? null;
+      watch.reported = { headSha: light.headSha, checks: [...new Set([...told, ...verdict.failed.map(failureId)])] };
       concluded = true;
     } else if (verdict.kind === "none" && now - watch.since > NO_CHECKS_AFTER_MS) {
       notes.push(`${short(watch.repo)}#${watch.pr} has no CI checks after 10 minutes; nothing to wait for.`);
@@ -115,16 +131,16 @@ export function stepCiWatch(input: CiWatch, light: PrLight, verdict: Verdict, me
 
 /**
  * «Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished. Fix and push, or …»
- * The gate may not exist yet, so «not finished». A job in two suites is named once. The last
- * sentence matters: a new watch on the same head would wake on the same failure again.
+ * Names only the failures not reported before on this head, each job once. The gate may not exist
+ * yet, so «not finished».
  */
-function earlyFailureText(watch: CiWatch, light: PrLight, verdict: Extract<Verdict, { kind: "pending" }>): string {
-  const jobs = [...new Set(verdict.failed.map((check) => check.name))].join(", ");
+function earlyFailureText(watch: CiWatch, light: PrLight, verdict: Extract<Verdict, { kind: "pending" }>, failures: FailedCheck[]): string {
+  const jobs = [...new Set(failures.map((check) => check.name))].join(", ");
   const plural = (n: number) => `${n} check${n === 1 ? "" : "s"}`;
   const unfinished = verdict.gates.length > 0 ? `; ${verdict.gates.join(", ")} not finished` : verdict.pending > 0 ? `; ${plural(verdict.pending)} not finished` : "";
-  const waitFor = verdict.gates.length > 0 ? verdict.gates.join(", ") : "the required checks";
-  return `Early failure on ${short(watch.repo)}#${watch.pr} at ${light.headSha.slice(0, 7)}: ${jobs} failed${unfinished}. Fix and push, or call wait_for_ci with early_failure: false to wait for ${waitFor}.`;
+  return `Early failure on ${short(watch.repo)}#${watch.pr} at ${light.headSha.slice(0, 7)}: ${jobs} failed${unfinished}. ${EARLY_FAILURE_ADVICE}`;
 }
+export const EARLY_FAILURE_ADVICE = "Fix and push, or call wait_for_ci again: it wakes only on new failures (early_failure: false waits for the verdict).";
 
 /** `bb jb-flow wait-ci [--pr <n>] [--repo owner/name] [--for checks|reviews|both] [--no-early-failure] [--self|<thread-id>]` */
 export function parseWaitCiArgs(args: string[]): { target: string; pr?: number; repo?: string; watchFor?: CiWatch["watchFor"]; earlyFailure: boolean } {

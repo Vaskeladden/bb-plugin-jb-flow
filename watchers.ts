@@ -13,12 +13,13 @@
 //   hub (pr-hub.ts) reads every watched PR in one shared query and the thread
 //   is messaged when its required checks pass, a required check
 //   fails, any check run fails while they still run (early failure, unless
-//   switched off), reviews/comments arrive, or the PR merges. A thread that is still
+//   switched off; a watch called again on the same head wakes only on a
+//   failure not reported yet), reviews/comments arrive, or the PR merges. A thread that is still
 //   working is left alone; its news arrives as one message once it goes idle.
 import { everyThread } from "./all-threads.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { CI_TIMEOUT_MS, logTargetOf, stepCiWatch, type CiWatch } from "./ci-watch.ts";
+import { CI_TIMEOUT_MS, logTargetOf, stepCiWatch, type CiWatch, type ReportedFailures } from "./ci-watch.ts";
 import { pausedText, QuotaPausedError, type Reads } from "./github.ts";
 import { prKey, runKey, type LightItem, type RunItem } from "./hub-model.ts";
 import { parseLimitHit } from "./limits.ts";
@@ -47,6 +48,10 @@ const CONTINUE_DELAY_MS = 90_000;
 const RELEASE_BACKFILL_VERSION = 1;
 /** Deploys and nightly jobs run for hours; give up on a run after this. */
 const RUN_TIMEOUT_MS = 12 * 3_600_000;
+/** Early failures a thread was told about on one PR head, kept after its watch ended (`ciReported`, keyed like `ciWatches`). */
+type ReportedRecord = ReportedFailures & { threadId: string; repo: string; pr: number; at: number };
+/** A record whose PR is not read again (no one follows it) goes after a day. */
+const REPORTED_KEEP_MS = 24 * 3_600_000;
 /** Thread states where CI news would only pile up in the queue. */
 const BUSY_STATUSES = new Set(["active", "starting", "stopping", "pending"]);
 
@@ -362,8 +367,13 @@ export function createWatchers(
       );
     }
     const key = `${threadId}:${slug}#${pr}`;
-    const watch: CiWatch = { threadId, repo: slug, pr, watchFor: options.watchFor ?? "both", since: Date.now(), headSha: null, earlyFailure: options.earlyFailure ?? true };
+    // Failures this thread was already told about on the PR's head: only new ones wake it early.
+    // From the watch this one replaces (a "both" watch listening for reviews), else the kept record.
+    const record = (await get<Record<string, ReportedRecord>>("ciReported", {}))[key];
+    let watch: CiWatch = { threadId, repo: slug, pr, watchFor: options.watchFor ?? "both", since: Date.now(), headSha: null, earlyFailure: options.earlyFailure ?? true };
     await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
+      const reported = all[key]?.reported ?? (record ? { headSha: record.headSha, checks: record.checks } : undefined);
+      watch = reported ? { ...watch, reported } : watch;
       all[key] = watch;
     });
     changed();
@@ -382,6 +392,8 @@ export function createWatchers(
     const outbox = new Map<string, { notes: string[]; stillWatching: boolean }>();
     // Applied to a fresh read at the end, so watches added during the check survive.
     const removed = new Set<string>();
+    // Reported early failures of watches that ended this cycle (null: forget them).
+    const keepReported = new Map<string, ReportedRecord | null>();
     // A working agent checks its PRs itself (pr_status). Its watches stay as
     // they are until it goes idle; the first idle cycle then reports the
     // current checks and every review since the last report, in one message.
@@ -421,6 +433,10 @@ export function createWatchers(
       }
       const step = stepCiWatch(watch, light, verdict, view.login, Date.now());
       watches[key] = step.watch;
+      // Keep what this thread was told early on this head as soon as it is told, for a watch it
+      // starts again: a "both" watch goes on listening for reviews, and a new call replaces it.
+      if (light.state !== "OPEN") keepReported.set(key, null);
+      else if (step.watch.reported) keepReported.set(key, { ...step.watch.reported, threadId: watch.threadId, repo: watch.repo, pr: watch.pr, at: Date.now() });
       if (!step.report) continue;
       const entry = outbox.get(watch.threadId) ?? { notes: [], stillWatching: false };
       if (!step.done) entry.stillWatching = true;
@@ -437,6 +453,26 @@ export function createWatchers(
         removed.add(key);
       }
     }
+    await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
+      for (const key of removed) delete all[key];
+      for (const [key, watch] of Object.entries(watches)) {
+        const current = all[key];
+        if (current) Object.assign(current, { since: watch.since, headSha: watch.headSha, reviewsSince: watch.reviewsSince, watchFor: watch.watchFor, quiet: watch.quiet, reported: watch.reported });
+      }
+    });
+    await update<Record<string, ReportedRecord>>("ciReported", {}, (all) => {
+      for (const [key, record] of keepReported) {
+        if (record) all[key] = record;
+        else delete all[key];
+      }
+      // Gone when the head moved, the PR closed, or after a day.
+      for (const [key, record] of Object.entries(all)) {
+        const light = view.pr(record.repo, record.pr);
+        const stale = light !== undefined && (light.state !== "OPEN" || light.headSha !== record.headSha);
+        if (stale || Date.now() - record.at > REPORTED_KEEP_MS) delete all[key];
+      }
+    });
+    // Stored first, so a thread that acts on the message at once finds what it was told.
     for (const [threadId, entry] of outbox) {
       const others = Object.values(watches).filter((watch) => watch.threadId === threadId).length;
       const suffix =
@@ -447,13 +483,6 @@ export function createWatchers(
         bb.log.warn(`ci notify: ${String(error)}`),
       );
     }
-    await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
-      for (const key of removed) delete all[key];
-      for (const [key, watch] of Object.entries(watches)) {
-        const current = all[key];
-        if (current) Object.assign(current, { since: watch.since, headSha: watch.headSha, reviewsSince: watch.reviewsSince, watchFor: watch.watchFor, quiet: watch.quiet });
-      }
-    });
     changed();
   }
 
@@ -555,6 +584,9 @@ export function createWatchers(
       for (const key of Object.keys(all)) if (all[key]!.threadId === threadId) delete all[key];
     });
     await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
+      for (const key of Object.keys(all)) if (all[key]!.threadId === threadId) delete all[key];
+    });
+    await update<Record<string, ReportedRecord>>("ciReported", {}, (all) => {
       for (const key of Object.keys(all)) if (all[key]!.threadId === threadId) delete all[key];
     });
     await update<Record<string, RunWatch>>("runWatches", {}, (all) => {
