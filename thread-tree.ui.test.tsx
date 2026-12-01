@@ -31,27 +31,28 @@ it("builds nested families across worktrees/sections without hiding orphans or c
 async function sidebar(activeThreadId: string | null = "parent", rows = [
   thread("parent"), thread("child", "parent", { status: "active", isUnread: true }),
   thread("grandchild", "child", { hasPendingInteraction: true }), thread("other", "parent"),
-], flow: Partial<FlowState> = {}) {
+], flow: Partial<FlowState> | (() => Partial<FlowState>) = {}, sections = [{ id: "bugs", name: "Bugs", createdAt: 1, updatedAt: 1 }]) {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const app = await loadPluginApp(() => import("./app"));
   return renderSlot(app.threadLists.find((slot) => slot.id === "triage")!, {
     activeThreadId, activeProjectId: "project", onNavigate: vi.fn(), isCompactViewport: false, searchQuery: "",
   }, {
     rpc: {
-      state_get: () => ({ projectShortNames: {}, stripProjectPrefixes: [], awaiting: {}, promised: {}, waitingOthers: {}, sectionOrder: [], laneSections: {}, sectionProjects: {}, threadPrs: {}, running: {}, watching: {}, snoozedSectionId: null, snoozes: {}, tags: {}, machines: { hosts: [], localHostId: null, environmentHosts: {}, threadHosts: {} }, ...flow }),
+      state_get: () => ({ projectShortNames: {}, stripProjectPrefixes: [], awaiting: {}, promised: {}, waitingOthers: {}, sectionOrder: [], laneSections: {}, sectionProjects: {}, threadPrs: {}, running: {}, watching: {}, snoozedSectionId: null, snoozes: {}, tags: {}, machines: { hosts: [], localHostId: null, environmentHosts: {}, threadHosts: {} }, ...(typeof flow === "function" ? flow() : flow) }),
       workspaces_get: () => ({ workspaces: [], threadWorkspaces: {} }),
       // The sidebar writes the merged section order once when a section is new to it.
       section_order_set: () => ({ ok: true }),
     },
     sidebarThreads: { status: "ready", threads: rows,
       projects: [{ id: "project", name: "Example", isPersonal: false, href: "/projects/project", settingsHref: "/projects/project/settings" }],
-      sections: [{ id: "bugs", name: "Bugs", createdAt: 1, updatedAt: 1 }] },
+      sections },
   });
 }
 
 it("shows child rows under the active parent, keeps status visible when collapsed and navigates independently", async () => {
   const slot = await sidebar();
-  await waitFor(() => expect(slot.getByRole("button", { name: "Collapse child threads of parent" })).toBeTruthy());
+  // Opening the parent leaves its family closed; only its arrow opens it.
+  fireEvent.click(await slot.findByRole("button", { name: "Expand child threads of parent" }));
   const root = document.querySelector('[data-jb-flow-branch="parent"]')!;
   const children = within(root as HTMLElement).getByRole("list", { name: "Child threads of parent" });
   expect(within(children).getByRole("link", { name: /child/ })).toBeTruthy();
@@ -71,6 +72,31 @@ it("shows child rows under the active parent, keeps status visible when collapse
   const grandchild = document.querySelector<HTMLAnchorElement>('[data-sidebar-thread-id="grandchild"]')!;
   fireEvent.keyDown(grandchild, { key: "ArrowLeft" });
   expect(document.activeElement).toBe(child);
+});
+
+it("keeps a selected parent's family closed until its arrow is pressed", async () => {
+  const slot = await sidebar("parent");
+  await waitFor(() => expect(document.querySelector('[data-sidebar-thread-id="parent"]')?.getAttribute("aria-current")).toBe("page"));
+  expect(slot.getByRole("button", { name: "Expand child threads of parent" }).getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector('[data-sidebar-thread-id="child"]')).toBeNull();
+});
+
+it("does not reopen a family the user closed when an update moves the open thread", async () => {
+  // 1 Dec 2026: an update that moved the open thread to another lane opened
+  // its family again after the user had closed it.
+  const flow: Partial<FlowState> = {};
+  const rows = [thread("parent", null, { sectionId: null }), thread("child", "parent", { sectionId: null })];
+  const sections = [{ id: "waiting", name: "Waiting for others", createdAt: 1, updatedAt: 1 }];
+  const slot = await sidebar("child", rows, () => flow, sections);
+  const collapse = await slot.findByRole("button", { name: "Collapse child threads of parent" });
+  fireEvent.click(collapse);
+  expect(document.querySelector('[data-sidebar-thread-id="child"]')).toBeNull();
+  flow.waitingOthers = { parent: 1 };
+  await slot.emitRealtime("jb-flow-changed", null);
+  const waiting = await slot.findByRole("list", { name: "Waiting for others" });
+  await waitFor(() => expect(waiting.querySelector('[data-sidebar-thread-id="parent"]')).toBeTruthy());
+  expect(slot.getByRole("button", { name: "Expand child threads of parent" })).toBeTruthy();
+  expect(document.querySelector('[data-sidebar-thread-id="child"]')).toBeNull();
 });
 
 it("reveals a selected grandchild even when the saved family and section were collapsed", async () => {
@@ -108,7 +134,8 @@ it("keeps a snoozed child in Snoozed and reveals it when opened", async () => {
 
 it("remembers collapsed branches when returning from a filter", async () => {
   const slot = await sidebar();
-  fireEvent.click(await slot.findByRole("button", { name: "Collapse child threads of parent" }));
+  fireEvent.click(await slot.findByRole("button", { name: "Expand child threads of parent" }));
+  fireEvent.click(slot.getByRole("button", { name: "Collapse child threads of parent" }));
   fireEvent.click(slot.getByRole("button", { name: /Needs me/ }));
   await waitFor(() => expect(document.querySelector('[data-sidebar-thread-id="grandchild"]')).toBeTruthy());
   fireEvent.click(slot.getByRole("button", { name: /Needs me/ }));
