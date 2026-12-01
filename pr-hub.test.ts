@@ -339,6 +339,23 @@ test("an optional job fails while the required gate still runs: pending, then gr
   assert.deepEqual(second.kind === "green" && second.optionalFailed.map((check) => check.name), ["Lint"]);
 });
 
+test("early failure: a job failing while the gate runs changes the light counts, so the same cycle reads its detail; no extra query", async () => {
+  const before: Pairs = [["SUCCESS", 200], ["IN_PROGRESS", 300]];
+  const gate: Run = { status: "IN_PROGRESS", startedAt: ago(10) };
+  const script: Script = { light: before, detail: { pairs: before, suites: [{ id: 1, build: [passed()], gate: [gate] }] } };
+  const { hub, calls } = setup(script);
+  const first = (await hub.cycle())!.verdict(REPO, 12)!;
+  assert.deepEqual(first.kind === "pending" && first.failed, []);
+  const after: Pairs = [["SUCCESS", 200], ["IN_PROGRESS", 299], ["FAILURE", 1]];
+  const lint = { name: "Lint", url: `https://github.com/${REPO}/actions/runs/7/job/8` };
+  script.light = after;
+  script.detail = { pairs: after, suites: [{ id: 1, build: [passed()], gate: [gate], failed: [lint] }] };
+  calls.length = 0;
+  const second = (await hub.cycle())!.verdict(REPO, 12)!;
+  assert.deepEqual(calls, ["light", "detail"]);
+  assert.deepEqual(second.kind === "pending" && [second.failed, second.gates], [[{ name: "Lint", conclusion: "failure", url: lint.url }], ["Merge Gate"]]);
+});
+
 test("the required gate fails while other checks run: failed at once, named with the optional failures", async () => {
   const running: Pairs = [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 2]];
   const verdict = await verdictOf({ light: running, detail: { pairs: running, suites: [{ id: 1, build: [passed()], gate: [failedRun(1)], failed: [{ name: "Lint" }] }] } });

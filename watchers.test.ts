@@ -17,7 +17,8 @@ type World = {
   branchPr?: { number: number; state: string } | null | "rate-limited";
   /** The shared PR read fails (not a rate limit): the PR is unreadable this cycle. */
   lightFails?: boolean;
-  checks?: "green" | "lint-failed";
+  /** lint-early: Lint failed while the required gate still runs. */
+  checks?: "green" | "lint-failed" | "lint-early";
   run?: { status: string; conclusion: string | null; failed: number } | null;
 };
 
@@ -40,7 +41,7 @@ function fakeGh(world: World) {
       const data: Record<string, unknown> = { ...rate, viewer: { login: "sam" } };
       const errors: Array<{ message: string }> = [];
       if (query.includes("p12:")) {
-        const pairs = world.checks === "lint-failed" ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
+        const pairs = world.checks === "lint-failed" || world.checks === "lint-early" ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
         data.r0 = world.prState
           ? {
               p12: {
@@ -61,8 +62,18 @@ function fakeGh(world: World) {
     }
     if (query.includes("checkSuites(first")) {
       const lint = world.checks === "lint-failed";
-      const gate = lint ? { name: "Merge Gate", status: "COMPLETED", conclusion: "FAILURE", startedAt: new Date().toISOString(), detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/8` } : { name: "Merge Gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: new Date().toISOString(), detailsUrl: null };
-      const pairs = lint ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
+      const early = world.checks === "lint-early";
+      const gate = lint
+        ? { name: "Merge Gate", status: "COMPLETED", conclusion: "FAILURE", startedAt: new Date().toISOString(), detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/8` }
+        : early
+          ? { name: "Merge Gate", status: "IN_PROGRESS", conclusion: null, startedAt: new Date().toISOString(), detailsUrl: null }
+          : { name: "Merge Gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: new Date().toISOString(), detailsUrl: null };
+      const pairs = lint || early ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
+      const failedNodes = lint
+        ? [{ name: "Lint", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/9` }, { name: "Merge Gate", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/8` }]
+        : early
+          ? [{ name: "Lint", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/9` }]
+          : [];
       return ok({
         data: {
           ...rate,
@@ -81,7 +92,7 @@ function fakeGh(world: World) {
                         nodes: [
                           {
                             databaseId: 1,
-                            failed: { totalCount: lint ? 2 : 0, nodes: lint ? [{ name: "Lint", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/9` }, { name: "Merge Gate", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/8` }] : [] },
+                            failed: { totalCount: failedNodes.length, nodes: failedNodes },
                             q0: { nodes: [gate] },
                           },
                         ],
@@ -179,6 +190,24 @@ test("the required gate fails while others run: told at once, with its job's log
   await hub.cycle();
   assert.match(sent[0]!.text, /❌ CI failed on web-app#12 \(abc1234\): Merge Gate\. Optional checks failed \(not required\): Lint\. 300 checks still running\.\n\(Log not available: .*Not Found/);
   assert.ok(calls.some((args) => args.join(" ") === `api --allow-escape-sequences repos/${REPO}/actions/jobs/8/logs`));
+});
+
+test("early failure: a job fails while the gate runs: told at once with the job's own log; a 'both' watch keeps listening for reviews", async () => {
+  const { hub, watchers, sent, calls, kv } = setup({ prState: "OPEN", checks: "lint-early" });
+  await watchers.watchCi("t1", { pr: 12, watchFor: "both" });
+  await hub.cycle();
+  assert.match(sent[0]!.text, /^\[ci watcher\] Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished\. Fix and push, or call wait_for_ci with early_failure: false to wait for Merge Gate\.\n\(Log not available: .*Not Found/);
+  assert.ok(calls.some((args) => args.join(" ") === `api --allow-escape-sequences repos/${REPO}/actions/jobs/9/logs`));
+  const [stored] = Object.values(kv.get("ciWatches") as Record<string, { watchFor: string; quiet?: boolean }>);
+  assert.deepEqual([stored!.watchFor, stored!.quiet], ["reviews", true]);
+});
+
+test("early_failure false: a job failing while the gate runs tells nothing", async () => {
+  const { hub, watchers, sent, kv } = setup({ prState: "OPEN", checks: "lint-early" });
+  await watchers.watchCi("t1", { pr: 12, watchFor: "checks", earlyFailure: false });
+  await hub.cycle();
+  assert.equal(sent.length, 0);
+  assert.equal(Object.keys(kv.get("ciWatches") as object).length, 1);
 });
 
 test("a working thread is left alone until it goes idle", async () => {
