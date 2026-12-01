@@ -20,6 +20,8 @@ import {
   useSdk,
   experimental_useSidebarThreadPullRequest as useSidebarThreadPullRequest,
   experimental_useSidebarThreadSplit as useSidebarThreadSplit,
+  experimental_usePluginId as usePluginId,
+  experimental_useThreadActions as useThreadActions,
   useBbContext,
   useBbNavigate,
   useSidebarSplitLayout,
@@ -32,6 +34,7 @@ import type {
   PluginSidebarProject,
   PluginSidebarSection,
   PluginSidebarThread,
+  PluginThreadActionTarget,
   PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import type { DigestItem, FlowState, rpcContract } from "./server";
@@ -515,6 +518,65 @@ type Group = {
   section?: { id: string | null; name: string; isLane: boolean };
 };
 
+/**
+ * Other plugins' thread actions, which bb's own row menu would show: this menu
+ * replaces that one, so without them a plugin's menu action is missing here.
+ * bb's own actions and ours are already above. Mounted only while the menu is open.
+ */
+function OtherPluginActions({ thread }: { thread: PluginSidebarThread }) {
+  const pluginId = usePluginId();
+  const target = useMemo<PluginThreadActionTarget>(
+    () => ({
+      id: thread.id,
+      projectId: thread.projectId,
+      parentThreadId: thread.parentThreadId,
+      archivedAt: thread.archivedAt,
+      pinnedAt: thread.pinnedAt,
+      sectionId: thread.sectionId,
+      isUnread: thread.isUnread,
+      status: thread.status,
+      environment: thread.environment?.id ? { id: thread.environment.id, path: thread.environment.path } : null,
+    }),
+    [thread],
+  );
+  const entries = useThreadActions(target).filter((entry) => entry.pluginId !== pluginId && entry.pluginId !== "bb--core");
+  if (entries.length === 0) return null;
+  return (
+    <>
+      <ContextMenuSeparator />
+      {entries.map(({ key, action }) => {
+        const choices = action.choices;
+        const label = (
+          <>
+            <Icon name={action.icon} className="size-4" /> {action.label}
+          </>
+        );
+        return choices ? (
+          <ContextMenuSub key={key}>
+            <ContextMenuSubTrigger disabled={action.disabled}>{label}</ContextMenuSubTrigger>
+            <ContextMenuSubContent className="w-52">
+              {choices.items.map((choice) => (
+                <ContextMenuItem key={choice.id} disabled={choice.disabled} onSelect={() => void action.run(choice.id)}>
+                  {choice.icon ? <Icon name={choice.icon} className="size-4" /> : null} {choice.label}
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        ) : (
+          <ContextMenuItem
+            key={key}
+            disabled={action.disabled}
+            className={action.variant === "destructive" ? "text-destructive focus:text-destructive" : undefined}
+            onSelect={() => void action.run()}
+          >
+            {label}
+          </ContextMenuItem>
+        );
+      })}
+    </>
+  );
+}
+
 function ThreadRow({
   thread,
   childrenSummary,
@@ -831,6 +893,7 @@ function ThreadRow({
           <Glyph name="tag" className="size-4" /> Tags…
           <ContextMenuShortcut>T</ContextMenuShortcut>
         </ContextMenuItem>
+        <OtherPluginActions thread={thread} />
         <ContextMenuSeparator />
         <ContextMenuItem
           onSelect={() =>
