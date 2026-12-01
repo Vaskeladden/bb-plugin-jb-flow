@@ -1,0 +1,84 @@
+/* A status report's Progress block: one row per milestone, coloured by state. */
+.jf-progress {
+  --jf-progress-done: var(--success, oklch(0.72 0.15 150));
+  --jf-progress-doing: var(--primary);
+  --jf-progress-waiting: var(--warning, oklch(0.78 0.15 75));
+  --jf-progress-rainbow: linear-gradient(90deg, #ff5f6d, #ffb347, #f7e463, #5fd38d, #4fc3f7, #8c7bff, #ff6ec7, #ff5f6d);
+  display: grid;
+  gap: 6px;
+  margin: 0.5em 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.9em;
+  line-height: 1.35;
+}
+.jf-progress-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.jf-progress-bar {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--muted-foreground) 22%, transparent);
+}
+.jf-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--muted-foreground);
+}
+.jf-progress-label { overflow-wrap: anywhere; }
+.jf-progress-status {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.jf-progress-here { color: var(--jf-progress-doing); font-weight: 600; }
+.jf-progress-note { color: var(--muted-foreground); }
+
+.jf-progress-row[data-tone="done"] .jf-progress-fill { background: var(--jf-progress-done); }
+.jf-progress-row[data-tone="done"] .jf-progress-status { color: var(--jf-progress-done); }
+.jf-progress-row[data-tone="done"] .jf-progress-label { color: var(--muted-foreground); }
+.jf-progress-row[data-tone="doing"] .jf-progress-fill { background: var(--jf-progress-doing); }
+.jf-progress-row[data-tone="doing"] .jf-progress-status { color: var(--foreground); }
+.jf-progress-row[data-tone="waiting"] .jf-progress-fill { background: var(--jf-progress-waiting); }
+.jf-progress-row[data-tone="waiting"] .jf-progress-status { color: var(--jf-progress-waiting); }
+.jf-progress-row[data-tone="todo"] .jf-progress-label { color: var(--muted-foreground); }
+.jf-progress-row[data-here] .jf-progress-label { font-weight: 600; }
+
+/* A child thread working right now: the bar and the words shimmer in rainbow colours. */
+.jf-progress-row[data-working] .jf-progress-fill {
+  min-width: 18%;
+  background: var(--jf-progress-rainbow);
+  background-size: 200% 100%;
+  animation: jf-progress-rainbow 3s linear infinite;
+}
+.jf-progress-row[data-working] .jf-progress-label,
+.jf-progress-row[data-working] .jf-progress-status,
+.jf-progress-note[data-working] {
+  background-image: var(--jf-progress-rainbow);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 600;
+  animation: jf-progress-rainbow 3s linear infinite;
+}
+@keyframes jf-progress-rainbow {
+  from { background-position: 0% 50%; }
+  to { background-position: 200% 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jf-progress-row[data-working] .jf-progress-fill,
+  .jf-progress-row[data-working] .jf-progress-label,
+  .jf-progress-row[data-working] .jf-progress-status,
+  .jf-progress-note[data-working] { animation: none; }
+}

@@ -24,6 +24,7 @@ export default defineConfig({
       "row-status.ui.test.tsx",
       "thread-tree.ui.test.tsx",
       "stop-agent.ui.test.tsx",
+      "progress-fence.ui.test.tsx",
     ],
   },
 });
