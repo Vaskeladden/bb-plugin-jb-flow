@@ -23,6 +23,11 @@ const DECISION = [
   "Several decisions: one Card with one Form holding a Radio per question, the recommended option first.",
 ];
 
+// What a Progress line's status says about who moves it next; the chat draws
+// these words in their own colours (progress-fence.ts).
+const PROGRESS_WORDS =
+  "Give a step that will happen without me (CI, an automatic merge, a timer, a child that waits for a run) the status \"by itself\", with the date when you know it (\"by itself · 8 Dec\"); the chat draws it in calm, breathing blue. Give a step that waits for my answer the status \"needs you\"; the chat draws it in amber with a raised hand. Keep \"waiting\" or \"blocked\" for a step stuck on someone else.";
+
 // What the Status button sends when the Status report prompt setting is empty.
 // The thread monitor parses these fields (see thread-status.ts).
 export const DEFAULT_STATUS_PROMPT = [
@@ -34,7 +39,7 @@ export const DEFAULT_STATUS_PROMPT = [
   "",
   "**Done:** <what just happened, one short sentence>",
   "",
-  "**Next:** <the next step, or \"Nothing pending.\">",
+  "**Next:** <the next step. \"Nothing pending.\" only when the goal is met; when work is left but none of it needs me, what runs on its own and when, then \"Nothing needs you.\">",
   "",
   "**Blocked:** <only if blocked: waiting for what or whom>",
   "",
@@ -47,13 +52,16 @@ export const DEFAULT_STATUS_PROMPT = [
   "```progress",
   "[██████████] Milestone A   done",
   "[██████░░░░] Milestone B   60%  ← here",
-  "[░░░░░░░░░░] Milestone C",
+  "[░░░░░░░░░░] Milestone C   by itself · 8 Dec",
+  "[░░░░░░░░░░] Milestone D   needs you",
+  "[░░░░░░░░░░] Milestone E",
   "```",
+  PROGRESS_WORDS,
   "",
   "### Next steps",
   "Ask in ```ui blocks: they show in Your next move under the chat, where I answer. If a pull request is ready to review, merge or ship and this repo has the skills, never offer a manual merge or tell me to merge it. Ask it as a decision whose buttons start with the trigger word: `shipit · <what it does for me>` (runs /pr-shipit: the review loop, then the merge) and `polish · <what it does for me>` (runs /pr-polish: the same loop, no merge). Picking one sends its label. Name the one you recommend in **Next:** too.",
   "",
-  "Before you suggest more, look at the whole feature, not just the last step. Tag each step (simpler), (same) or (adds), and prefer steps that remove or merge something. If Health is Entropy +2 or worse, or your last three steps all added something, step 1 must be: check the whole feature and simplify (the architecture-check skill, when the repo has it). When the goal is met, say \"Nothing pending.\" instead of inventing more work.",
+  "Before you suggest more, look at the whole feature, not just the last step. Tag each step (simpler), (same) or (adds), and prefer steps that remove or merge something. If Health is Entropy +2 or worse, or your last three steps all added something, step 1 must be: check the whole feature and simplify (the architecture-check skill, when the repo has it). When the goal is met, say \"Nothing pending.\" instead of inventing more work. When work is left but none of it needs me, don't say \"Nothing pending.\": list what runs on its own and say \"Nothing needs you.\"",
   "",
   "If there are steps you can do yourself, recommend a path forward: one plain line, then the steps as a Plan I approve, untick or change. Don't start them until I reply.",
   ...PATH_FORWARD,
@@ -104,7 +112,7 @@ export const DEFAULT_ULTRASTATUS_PROMPT = [
   "",
   "**Done:** <what is finished and checked, one short sentence>",
   "",
-  "**Next:** <the next step, or \"Nothing pending.\">",
+  "**Next:** <the next step. \"Nothing pending.\" only when the goal is met; when work is left but none of it needs me, what runs on its own and when, then \"Nothing needs you.\">",
   "",
   "**Blocked:** <only if blocked: waiting for what or whom>",
   "",
@@ -115,13 +123,16 @@ export const DEFAULT_ULTRASTATUS_PROMPT = [
   "```progress",
   "[██████████] Workstream A   done",
   "[██████░░░░] Workstream B   60%  ← here",
-  "[░░░░░░░░░░] Workstream C",
+  "[░░░░░░░░░░] Workstream C   by itself · 8 Dec",
+  "[░░░░░░░░░░] Workstream D   needs you",
+  "[░░░░░░░░░░] Workstream E",
   "```",
+  PROGRESS_WORDS,
   "",
   "### Next steps",
   "Ask in ```ui blocks: they show in Your next move under the chat, where I answer. If a pull request is ready to review, merge or ship and this repo has the skills, never offer a manual merge or tell me to merge it. Ask it as a decision whose buttons start with the trigger word: `shipit · <what it does for me>` (runs /pr-shipit: the review loop, then the merge) and `polish · <what it does for me>` (runs /pr-polish: the same loop, no merge).",
   "",
-  "Offer the steps you can do yourself as a Plan, the ones that close the most of what is left first. Don't start them until I reply. When the goal is met, say \"Nothing pending.\" instead of inventing more work.",
+  "Offer the steps you can do yourself as a Plan, the ones that close the most of what is left first. Don't start them until I reply. When the goal is met, say \"Nothing pending.\" instead of inventing more work. When work is left but none of it needs me, don't say \"Nothing pending.\": list what runs on its own and say \"Nothing needs you.\"",
   ...PATH_FORWARD,
   "",
   "Ask each decision that is mine:",
@@ -281,7 +292,7 @@ export function childrenSection(parentId: string, children: readonly ChildThread
     "How to use it:",
     "- The list can be old or thin. For a child that is not done and whose line does not tell you where it stands, read its last reply with `bb thread output <id>` before you write. Only read: do not message a child to write this report.",
     "- **Goal**, **Done**, **Next** and **Blocked** are about the whole job: this thread and its children together. **State** is still about this thread alone.",
-    "- Under `### Progress`, after your own milestones, give each child that is not done its own line, named by what it does in a few plain words. End that line with the child's id in braces, like `{thr_abc123}`: the chat hides the id and shows the line in rainbow colours while that child is working. Count the finished ones in one line (\"14 of 29 child threads done\").",
+    "- Under `### Progress`, after your own milestones, give each child that is not done its own line, named by what it does in a few plain words. End that line with the child's id in braces, like `{thr_abc123}`: the chat hides the id and shows the line in rainbow colours while that child is working. A child that only waits for CI, a run or a timer gets the status «by itself»; one that waits for my answer gets «needs you». Count the finished ones in one line (\"14 of 29 child threads done\").",
     "- Add a section `### Children` between Progress and Next steps. One line per child that is not done, those that wait for me first: `**<what it does>** · <state> · <what it does now, or what it waits for>`. End with one line for the finished ones.",
     "- Under `### Next steps`, include what moves the children: answer a child's question, tell one to go on, ship one's pull request, stop one nobody needs. Name the child in each step. When I reply go, do those steps by messaging the child (`bb thread tell <id> '<message>'`). Do not message them before that.",
   ].join("\n");
@@ -307,7 +318,7 @@ export function ultrastatusChildrenSection(parentId: string, children: readonly 
     "- Each child's work is a row in the matrix, under the workstream it belongs to, named by what it does and not by its id. Several children on one piece of work share a row. With many finished children, a workstream may show them as one checked row with a count.",
     "- After the matrix, show the children that are not done (a `Threads()` block shows them live when the chat renders UI), those that wait for me first, with what each does now or waits for.",
     "- **Goal**, **Done**, **Next**, **Blocked** and `### Progress` are about the whole job: this thread and its children together. **State** is still about this thread alone.",
-    "- In `### Progress`, end the line of each workstream a child that is not done works on with that child's id in braces, like `{thr_abc123}` (several children: each id). The chat hides the ids and shows the line in rainbow colours while one of them is working.",
+    "- In `### Progress`, end the line of each workstream a child that is not done works on with that child's id in braces, like `{thr_abc123}` (several children: each id). The chat hides the ids and shows the line in rainbow colours while one of them is working. A child that only waits for CI, a run or a timer gets the status «by itself»; one that waits for my answer gets «needs you».",
     "- Under `### Next steps`, include what moves the children: answer a child's question, tell one to go on, ship one's pull request, stop one nobody needs. Name the child in each step. When I reply go, do those steps by messaging the child (`bb thread tell <id> '<message>'`). Do not message them before that.",
   ].join("\n");
 }
@@ -393,7 +404,7 @@ export function ultrastatusBoardSection(mode: BoardMode): string {
       : [
           "- This run starts a new board: build it from scratch, with a title of a few words naming the job. Do not copy the old board; it stays in the history.",
         ]),
-    "- The board is also where I go on with the work, so everything I can act on is a control I can press, never only a sentence. Right after the bar or the bug tracker, put one card named «Next» with: the steps you can do yourself as Buttons (one per step, and one for all of them), or as a Plan when they need my approval; each decision that is mine as Buttons, a Decision or a Form; and for a pull request that is ready, Buttons labelled with the trigger words `shipit` and `polish`, with what each does as text beside them. A Button without an action sends its label as my answer, so the label must stand alone as an instruction to you and stay under about 30 characters, because a phone cuts a longer one (\"Do step 1: fix the test\", \"Do all three steps\", \"shipit\"); say the rest in text beside it, or give the Button `Send(text)` as its action to send a longer ready-made message under a short label. What I pick lands in this thread's message field, and I send it from the board. Offer only real next steps; when the goal is met, the card says «Nothing pending.»",
+    "- The board is also where I go on with the work, so everything I can act on is a control I can press, never only a sentence. Right after the bar or the bug tracker, put one card named «Next» with: the steps you can do yourself as Buttons (one per step, and one for all of them), or as a Plan when they need my approval; each decision that is mine as Buttons, a Decision or a Form; and for a pull request that is ready, Buttons labelled with the trigger words `shipit` and `polish`, with what each does as text beside them. A Button without an action sends its label as my answer, so the label must stand alone as an instruction to you and stay under about 30 characters, because a phone cuts a longer one (\"Do step 1: fix the test\", \"Do all three steps\", \"shipit\"); say the rest in text beside it, or give the Button `Send(text)` as its action to send a longer ready-made message under a short label. What I pick lands in this thread's message field, and I send it from the board. Offer only real next steps; when the goal is met, the card says «Nothing pending.», and when work is left but none of it needs me, it lists what runs on its own and says «Nothing needs you.»",
     "- A block that fails its check stores nothing: fix what the answer names and publish again.",
     "- In your reply write only the bottom line in one or two sentences and that the full report is on the status board, then the closing fields, `### Progress` and `### Next steps` exactly as described above, so I can answer from the chat. Do not repeat the matrix or the other visuals in the reply.",
   ].join("\n");

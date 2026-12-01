@@ -233,9 +233,13 @@ In a thread with child threads, the request also lists every child (and their ch
 last report, and asks for one report on the whole job: progress per child, a **Children** section, and next
 steps that steer them. The agent messages a child only after you reply go.
 The built-in prompts put the progress in a ```` ```progress ```` block, which the chat draws as bars coloured by
-state: green done, the accent colour in progress, amber waiting or blocked, grey not started. A line about a child
-thread carries the child's id (`{thr_…}`, hidden in the chat), and shimmers in rainbow colours while that child is
-working, so you see whether to act or wait.
+state: green done, the accent colour in progress, amber waiting or blocked, grey not started. A step that will
+happen without you (CI, an automatic merge, a timer) reads «by itself», with a date when one is known, and its whole
+bar breathes in calm blue (steady with reduced motion). A step that waits for your answer reads «needs you» and is an
+amber outline on an empty bar with a raised hand. A line about a child thread carries the child's id (`{thr_…}`,
+hidden in the chat), and shimmers in rainbow colours while that child is working, whatever its words say, so you see
+whether to act or wait. The prompts keep «Nothing pending» for a met goal: when work is left but none of it needs
+you, the report lists what runs on its own and says «Nothing needs you».
 **Ultrastatus**, next to it, is the heavy version for a long-running job: it sends the **Ultrastatus prompt**
 setting (empty uses the built-in one). The agent rebuilds the whole job from the thread, reads every child thread
 that is not done, checks each claim against its source (a pull request's state, what is really live, a test run)
