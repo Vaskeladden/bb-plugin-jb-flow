@@ -138,7 +138,7 @@ Never poll GitHub in loops. That means no `gh pr checks --watch`, no `gh run wat
 
 - **CI and reviews:** after pushing or opening a PR, call the `wait_for_ci` tool and end your turn. The CLI equivalent is `bb jb-flow wait-ci --self [--pr <n>] [--for checks|reviews|both]`. You get a message when:
   - the checks finish (failed logs included),
-  - any check run fails on the PR's current head while the required checks still run (early failure, with its log). Then fix and push, or call it again with `early_failure: false` to wait for the required checks: called again on the same head with the default, it wakes you on the same failure,
+  - any check run fails on the PR's current head while the required checks still run (early failure, with its log). Then fix and push, or call `wait_for_ci` again: it wakes only on new failures on that head (`early_failure: false` waits for the verdict),
   - a review or comment arrives, or
   - the PR merges or closes.
 

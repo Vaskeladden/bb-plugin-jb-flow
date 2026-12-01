@@ -17,8 +17,10 @@ type World = {
   branchPr?: { number: number; state: string } | null | "rate-limited";
   /** The shared PR read fails (not a rate limit): the PR is unreadable this cycle. */
   lightFails?: boolean;
-  /** lint-early: Lint failed while the required gate still runs. */
-  checks?: "green" | "lint-failed" | "lint-early";
+  /** lint-early: Lint failed while the required gate still runs; lint-build-early: then Build too. */
+  checks?: "green" | "lint-failed" | "lint-early" | "lint-build-early";
+  /** The PR's head commit (default HEAD). */
+  head?: string;
   run?: { status: string; conclusion: string | null; failed: number } | null;
 };
 
@@ -41,13 +43,13 @@ function fakeGh(world: World) {
       const data: Record<string, unknown> = { ...rate, viewer: { login: "sam" } };
       const errors: Array<{ message: string }> = [];
       if (query.includes("p12:")) {
-        const pairs = world.checks === "lint-failed" || world.checks === "lint-early" ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
+        const pairs = world.checks === "lint-build-early" ? [["SUCCESS", 200], ["IN_PROGRESS", 299], ["FAILURE", 2]] : world.checks === "lint-failed" || world.checks === "lint-early" ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
         data.r0 = world.prState
           ? {
               p12: {
                 number: 12, title: "Fix login", url: `https://github.com/${REPO}/pull/12`, state: world.prState, isDraft: false, mergeable: "MERGEABLE", reviewDecision: null,
-                baseRefName: "main", headRefName: "fix-login", headRefOid: HEAD, mergedAt: null,
-                commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { state: "PENDING", contexts: { checkRunCountsByState: pairs.map(([state, count]) => ({ state, count })), statusContextCountsByState: [] } } } }] },
+                baseRefName: "main", headRefName: "fix-login", headRefOid: world.head ?? HEAD, mergedAt: null,
+                commits: { nodes: [{ commit: { oid: world.head ?? HEAD, statusCheckRollup: { state: "PENDING", contexts: { checkRunCountsByState: pairs.map(([state, count]) => ({ state, count })), statusContextCountsByState: [] } } } }] },
               },
             }
           : { p12: null };
@@ -62,17 +64,18 @@ function fakeGh(world: World) {
     }
     if (query.includes("checkSuites(first")) {
       const lint = world.checks === "lint-failed";
-      const early = world.checks === "lint-early";
+      const both = world.checks === "lint-build-early";
+      const early = world.checks === "lint-early" || both;
       const gate = lint
         ? { name: "Merge Gate", status: "COMPLETED", conclusion: "FAILURE", startedAt: new Date().toISOString(), detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/8` }
         : early
           ? { name: "Merge Gate", status: "IN_PROGRESS", conclusion: null, startedAt: new Date().toISOString(), detailsUrl: null }
           : { name: "Merge Gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: new Date().toISOString(), detailsUrl: null };
-      const pairs = lint || early ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
+      const pairs = both ? [["SUCCESS", 200], ["IN_PROGRESS", 299], ["FAILURE", 2]] : lint || early ? [["SUCCESS", 200], ["IN_PROGRESS", 300], ["FAILURE", 1]] : [["SUCCESS", 552]];
       const failedNodes = lint
         ? [{ name: "Lint", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/9` }, { name: "Merge Gate", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/8` }]
         : early
-          ? [{ name: "Lint", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/9` }]
+          ? [{ name: "Lint", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/9` }, ...(both ? [{ name: "Build", conclusion: "FAILURE", detailsUrl: `https://github.com/${REPO}/actions/runs/7/job/10` }] : [])]
           : [];
       return ok({
         data: {
@@ -84,7 +87,7 @@ function fakeGh(world: World) {
                 nodes: [
                   {
                     commit: {
-                      oid: HEAD,
+                      oid: world.head ?? HEAD,
                       statusCheckRollup: { contexts: { checkRunCountsByState: pairs.map(([state, count]) => ({ state, count })), statusContextCountsByState: [] } },
                       status: { contexts: [] },
                       checkSuites: {
@@ -119,8 +122,7 @@ function fakeGh(world: World) {
   return { runner, calls };
 }
 
-function fakeBb(threadStatus = "idle") {
-  const kv = new Map<string, unknown>();
+function fakeBb(threadStatus = "idle", kv = new Map<string, unknown>()) {
   const sent: Array<{ threadId: string; text: string }> = [];
   const bb = {
     log: { info: () => undefined, warn: () => undefined, error: () => undefined },
@@ -144,10 +146,11 @@ function fakeBb(threadStatus = "idle") {
   return { bb: bb as never, kv, sent };
 }
 
-function setup(world: World, threadStatus = "idle") {
+/** `stored`: the plugin storage of an earlier setup, as after a plugin reload. */
+function setup(world: World, threadStatus = "idle", stored?: Map<string, unknown>) {
   let clock = Date.now();
   const { runner, calls } = fakeGh(world);
-  const { bb, kv, sent } = fakeBb(threadStatus);
+  const { bb, kv, sent } = fakeBb(threadStatus, stored);
   const github = createGitHub(createQuota(() => clock), runner);
   const reads = createReads(github);
   let interest: () => Promise<Interest> = async () => ({ prs: [], runs: [], urgent: false });
@@ -196,10 +199,51 @@ test("early failure: a job fails while the gate runs: told at once with the job'
   const { hub, watchers, sent, calls, kv } = setup({ prState: "OPEN", checks: "lint-early" });
   await watchers.watchCi("t1", { pr: 12, watchFor: "both" });
   await hub.cycle();
-  assert.match(sent[0]!.text, /^\[ci watcher\] Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished\. Fix and push, or call wait_for_ci with early_failure: false to wait for Merge Gate\.\n\(Log not available: .*Not Found/);
+  assert.match(sent[0]!.text, /^\[ci watcher\] Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished\. Fix and push, or call wait_for_ci again: it wakes only on new failures \(early_failure: false waits for the verdict\)\.\n\(Log not available: .*Not Found/);
   assert.ok(calls.some((args) => args.join(" ") === `api --allow-escape-sequences repos/${REPO}/actions/jobs/9/logs`));
   const [stored] = Object.values(kv.get("ciWatches") as Record<string, { watchFor: string; quiet?: boolean }>);
   assert.deepEqual([stored!.watchFor, stored!.quiet], ["reviews", true]);
+});
+
+test("called again after an early failure, also after a plugin reload: no wake on the old failure, a wake on a later one; a push clears", async () => {
+  const world: World = { prState: "OPEN", checks: "lint-early" };
+  const first = setup(world);
+  await first.watchers.watchCi("t1", { pr: 12, watchFor: "checks" });
+  await first.hub.cycle();
+  assert.match(first.sent[0]!.text, /Early failure on web-app#12 at abc1234: Lint failed;/);
+  const records = () => Object.values(first.kv.get("ciReported") as Record<string, { headSha: string; checks: string[] }>);
+  assert.deepEqual(records().map((record) => [record.headSha, record.checks.length]), [[HEAD, 1]]);
+  // A plugin reload: a new hub and watchers on the same storage. Its first read of the PR reads the details again.
+  const reloaded = setup(world, "idle", first.kv);
+  await reloaded.watchers.watchCi("t1", { pr: 12, watchFor: "checks" });
+  await reloaded.hub.cycle();
+  assert.ok(reloaded.calls.some((args) => args[1] === "graphql" && args[3]!.includes("checkSuites(first")), "the reloaded hub read Lint's failure again");
+  assert.equal(reloaded.sent.length, 0);
+  assert.equal(Object.keys(reloaded.kv.get("ciWatches") as object).length, 1);
+  // Build fails later on the same head: wake, naming only Build, with Build's log.
+  world.checks = "lint-build-early";
+  await reloaded.hub.cycle();
+  assert.match(reloaded.sent[0]!.text, /Early failure on web-app#12 at abc1234: Build failed; Merge Gate not finished\./);
+  assert.ok(reloaded.calls.some((args) => args.join(" ") === `api --allow-escape-sequences repos/${REPO}/actions/jobs/10/logs`));
+  // A push: what was reported on the old head is dropped, and the new head's failure wakes again.
+  world.head = "fff0000aaa";
+  world.checks = "lint-early";
+  await reloaded.watchers.watchCi("t1", { pr: 12, watchFor: "checks" });
+  await reloaded.hub.cycle();
+  assert.match(reloaded.sent[1]!.text, /Early failure on web-app#12 at fff0000: Lint failed;/);
+  assert.deepEqual(records().map((record) => record.headSha), ["fff0000aaa"]);
+});
+
+test("a closed PR drops what was reported on it", async () => {
+  const world: World = { prState: "OPEN", checks: "lint-early" };
+  const { hub, watchers, kv } = setup(world);
+  await watchers.watchCi("t1", { pr: 12, watchFor: "checks" });
+  await hub.cycle();
+  assert.equal(Object.keys(kv.get("ciReported") as object).length, 1);
+  await watchers.watchCi("t1", { pr: 12, watchFor: "both" });
+  world.prState = "CLOSED";
+  await hub.cycle();
+  assert.deepEqual(kv.get("ciReported"), {});
 });
 
 test("early_failure false: a job failing while the gate runs tells nothing", async () => {
