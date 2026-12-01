@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lastReply, turnReply } from "./turn-reply.ts";
 import { beforeClear, latestClear } from "./context-clear.ts";
-import { parseProgressLine } from "./progress-fence.ts";
+import { parseProgressLine, stripThreadTags } from "./progress-fence.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -225,7 +225,7 @@ export function recordThreadStatus(
   return {
     threadId,
     report: parseStatusReport(reply, now) ?? previous?.report ?? null,
-    latest: plain(reply).slice(0, 1000),
+    latest: plain(stripThreadTags(reply)).slice(0, 1000),
     latestAt: now,
     replyHash,
   };

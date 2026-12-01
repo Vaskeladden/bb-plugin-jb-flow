@@ -556,3 +556,8 @@ it("scopes a request after a context clear to the work since, and marks the chil
   expect(ultrastatusRequest("", "thr_parent", [], 0, "new", clear)).toContain("(event 42)");
   expect(statusRequest("", "thr_parent", [], 0, null, null)).toBe(DEFAULT_STATUS_PROMPT);
 });
+
+it("hides the child thread ids of a Progress block in the latest-reply preview", () => {
+  const status = recordThreadStatus("t1", "```progress\n[██████░░░░] Import   60%  {thr_abc123}\n```", null, 1);
+  expect(status?.latest).toBe("progress [██████░░░░] Import 60%");
+});
