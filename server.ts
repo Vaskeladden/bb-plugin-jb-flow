@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { parseWaitCiArgs } from "./ci-watch.ts";
 import { createActivity } from "./activity";
 import { THREAD_STATE_LABEL, THREAD_STATES, threadState, type ThreadStateFacts, type ThreadStateId } from "./thread-states";
 import { createGitClean } from "./git-clean";
@@ -1404,7 +1405,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
   bb.agents.registerTool({
     name: "wait_for_ci",
     description:
-      "Wait for a GitHub PR's CI checks and/or new reviews/comments without polling. Registers a watch and returns immediately; when the base branch's required checks pass, a required check fails (at once, with its log, even while others still run), any check run fails while the required checks still run (early failure, with its log; see early_failure), a review or comment arrives, or the PR merges/closes, a message is sent to this thread once it is idle; nothing is sent while it is still working. Only checks GitHub marks required decide whether CI passed. Failed checks that are not required are named in the message. End your turn after calling it.",
+      "Wait for a GitHub PR's CI checks and/or new reviews/comments without polling. Registers a watch and returns immediately; when the base branch's required checks pass, a required check fails (at once, with its log, even while others still run), any check run fails while the required checks have not finished (early failure, with its log), a review or comment arrives, or the PR merges/closes, a message is sent to this thread once it is idle; nothing is sent while it is still working. Only checks GitHub marks required decide whether CI passed. Failed checks that are not required are named in the message. After an early failure, fix and push, or call it again with early_failure: false to wait for the required checks; called again on the same head with the default, it wakes you on the same failure. End your turn after calling it.",
     instructions:
       "Never poll CI or PR state in loops (no `gh pr checks --watch`, `gh run watch`, `until gh ...; sleep`, or repeated `gh pr view`). After pushing or opening a PR, call wait_for_ci (pr optional: defaults to this branch's PR) and end your turn; you'll be messaged with the result once you're idle. Nothing arrives while you keep working, so check pr_status before relying on a PR's state. For a review loop use for: \"both\".",
     parameters: z.object({
@@ -1418,7 +1419,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       early_failure: z
         .boolean()
         .optional()
-        .describe("Default true: wake at the first failed check run on the PR's current head, with its log, instead of waiting for the required checks to finish; false waits for the required checks' verdict"),
+        .describe("Default true: wake at the first failed check run on the PR's current head, with its log, before the required checks finish. Set false to wait for the required checks' verdict, such as after an early failure you will not fix on this head (true would wake you on it again)"),
     }),
     async execute({ pr, repo, for: watchFor, early_failure: earlyFailure }, ctx) {
       try {
@@ -1731,24 +1732,10 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
             return { exitCode: 0, stdout: lines.length === 0 ? "Nothing snoozed." : lines.join("\n") };
           }
           case "wait-ci": {
-            const prFlag = args.indexOf("--pr");
-            const forFlag = args.indexOf("--for");
-            const repoFlag = args.indexOf("--repo");
-            const positional = args.filter((arg, index) => {
-              if (prFlag !== -1 && (index === prFlag || index === prFlag + 1)) return false;
-              if (forFlag !== -1 && (index === forFlag || index === forFlag + 1)) return false;
-              if (repoFlag !== -1 && (index === repoFlag || index === repoFlag + 1)) return false;
-              return arg !== "--no-early-failure";
-            });
-            const threadId = resolveThread(positional[0] ?? "--self");
+            const { target, ...options } = parseWaitCiArgs(args);
+            const threadId = resolveThread(target);
             if (threadId === undefined) break;
-            const watchFor = forFlag === -1 ? undefined : z.enum(["checks", "reviews", "both"]).parse(args[forFlag + 1]);
-            const watches = await watchThreadCi(threadId, {
-              pr: prFlag === -1 ? undefined : Number(args[prFlag + 1]),
-              watchFor,
-              repo: repoFlag === -1 ? undefined : args[repoFlag + 1],
-              earlyFailure: !args.includes("--no-early-failure"),
-            });
+            const watches = await watchThreadCi(threadId, options);
             return {
               exitCode: 0,
               stdout: `Watching ${watches.map((watch) => `${watch.repo}#${watch.pr}`).join(", ")} for ${watches[0]!.watchFor}; ${threadId} will be messaged.`,

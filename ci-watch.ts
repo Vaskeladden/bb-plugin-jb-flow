@@ -1,5 +1,6 @@
 // What one CI watch (`wait_for_ci`) says after a hub read of its PR. Pure, so
 // every rule is tested in ci-watch.test.ts; watchers.ts sends the notes.
+import { z } from "zod";
 import { verdictText, type FailedCheck, type PrLight, type Verdict } from "./hub-model.ts";
 
 export const CI_TIMEOUT_MS = 3 * 3_600_000;
@@ -112,11 +113,37 @@ export function stepCiWatch(input: CiWatch, light: PrLight, verdict: Verdict, me
   return { notes, done, report, logOf, watch };
 }
 
-/** «Early failure on web-app#12 at abc1234: Lint failed; Merge Gate still running.» */
+/**
+ * «Early failure on web-app#12 at abc1234: Lint failed; Merge Gate not finished. Fix and push, or …»
+ * The gate may not exist yet, so «not finished». A job in two suites is named once. The last
+ * sentence matters: a new watch on the same head would wake on the same failure again.
+ */
 function earlyFailureText(watch: CiWatch, light: PrLight, verdict: Extract<Verdict, { kind: "pending" }>): string {
-  const jobs = verdict.failed.map((check) => check.name).join(", ");
-  const running = verdict.gates.length > 0 ? verdict.gates.join(", ") : `${verdict.pending} check${verdict.pending === 1 ? "" : "s"}`;
-  return `Early failure on ${short(watch.repo)}#${watch.pr} at ${light.headSha.slice(0, 7)}: ${jobs} failed; ${running} still running.`;
+  const jobs = [...new Set(verdict.failed.map((check) => check.name))].join(", ");
+  const plural = (n: number) => `${n} check${n === 1 ? "" : "s"}`;
+  const unfinished = verdict.gates.length > 0 ? `; ${verdict.gates.join(", ")} not finished` : verdict.pending > 0 ? `; ${plural(verdict.pending)} not finished` : "";
+  const waitFor = verdict.gates.length > 0 ? verdict.gates.join(", ") : "the required checks";
+  return `Early failure on ${short(watch.repo)}#${watch.pr} at ${light.headSha.slice(0, 7)}: ${jobs} failed${unfinished}. Fix and push, or call wait_for_ci with early_failure: false to wait for ${waitFor}.`;
+}
+
+/** `bb jb-flow wait-ci [--pr <n>] [--repo owner/name] [--for checks|reviews|both] [--no-early-failure] [--self|<thread-id>]` */
+export function parseWaitCiArgs(args: string[]): { target: string; pr?: number; repo?: string; watchFor?: CiWatch["watchFor"]; earlyFailure: boolean } {
+  const valueOf = (flag: string) => {
+    const index = args.indexOf(flag);
+    return index === -1 ? undefined : args[index + 1];
+  };
+  const taken = new Set(["--pr", "--for", "--repo"].flatMap((flag) => (args.includes(flag) ? [args.indexOf(flag), args.indexOf(flag) + 1] : [])));
+  const positional = args.filter((arg, index) => !taken.has(index) && arg !== "--no-early-failure");
+  const pr = valueOf("--pr");
+  const repo = valueOf("--repo");
+  const watchFor = valueOf("--for");
+  return {
+    target: positional[0] ?? "--self",
+    ...(pr === undefined ? {} : { pr: Number(pr) }),
+    ...(repo === undefined ? {} : { repo }),
+    ...(watchFor === undefined && !args.includes("--for") ? {} : { watchFor: z.enum(["checks", "reviews", "both"]).parse(watchFor) }),
+    earlyFailure: !args.includes("--no-early-failure"),
+  };
 }
 
 /** The run and job behind a check's details link (`…/actions/runs/<run>/job/<job>`), for its failed log. */
