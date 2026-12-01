@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lastReply, turnReply } from "./turn-reply.ts";
 import { beforeClear, latestClear } from "./context-clear.ts";
+import { parseProgressLine } from "./progress-fence.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -80,24 +81,10 @@ export function parseStatusReport(
     "";
   const milestones: StatusReport["milestones"] = [];
   for (const line of section.split("\n")) {
-    const match = /^\s*\[([█░]+)\]\s+(.+?)\s*$/.exec(line);
-    if (!match) continue;
-    const percentText = /\b(\d{1,3}(?:\.\d+)?)%/.exec(match[2]!);
-    const percent = percentText
-      ? Number(percentText[1])
-      : /\bdone\b/i.test(match[2]!)
-        ? 100
-        : (Array.from(match[1]!).filter((char) => char === "█").length /
-            match[1]!.length) *
-          100;
-    if (percent < 0 || percent > 100) continue;
-    const label = plain(
-      match[2]!
-        .replace(/\s*\d+(?:\.\d+)?%.*$/, "")
-        .replace(/\s+done\s*$/i, "")
-        .replace(/\s*←.*$/, ""),
-    ).slice(0, 160);
-    if (label) milestones.push({ label, percent });
+    const row = parseProgressLine(line);
+    if (row.kind !== "bar" || row.percent < 0 || row.percent > 100) continue;
+    const label = plain(row.label).slice(0, 160);
+    if (label) milestones.push({ label, percent: row.percent });
     if (milestones.length === 12) break;
   }
   return { ...fields, milestones, ...parseNextSteps(reply), capturedAt };

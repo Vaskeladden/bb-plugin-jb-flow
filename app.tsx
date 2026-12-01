@@ -89,6 +89,8 @@ import { cn } from "@/lib/utils";
 import { Studio, StudioReview, STUDIO_REVIEW_TAB } from "./studio";
 import { mountShellAppearance, ShellAppearancePreference } from "./shell-appearance";
 import { LiveActivityBanner, STATUS_REQUEST_SHORTCUTS, requestThreadStatus } from "./live-activity";
+import { PROGRESS_FENCE_LANGUAGE } from "./progress-fence";
+import { ProgressFence } from "./progress-fence-view";
 import { isRunningStatus, runningThreadIds, stopAgentCommand } from "./stop-agent";
 import { PALETTE_EVENT, Palette, usePaletteTrigger } from "./palette";
 import { CatchUpHomeEntry, CatchUpOverlay, CatchUpPage, useCatchUpBadge, useCatchUpTrigger } from "./catch-up";
@@ -2596,6 +2598,8 @@ function mountPlanExpander({ signal }: { signal: AbortSignal }) {
 }
 
 export default definePluginApp((app) => {
+  // A status report's ```progress block: bars coloured by state, rainbow while a child thread works.
+  app.slots.experimental_codeFenceRenderer({ id: "progress", languages: [PROGRESS_FENCE_LANGUAGE], component: ProgressFence });
   app.contentScripts.register({ id: "workspace-topbar", mount: mountWorkspaceTopBar });
   app.slots.experimental_appOverlay({ id: "workspace-topbar", component: WorkspaceTopBar });
   app.contentScripts.register({ id: "shell-appearance", mount: mountShellAppearance });

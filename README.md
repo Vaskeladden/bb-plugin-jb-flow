@@ -232,6 +232,10 @@ built-in prompt in that format), preserving your composer draft. It runs only wh
 In a thread with child threads, the request also lists every child (and their children) with its state and
 last report, and asks for one report on the whole job: progress per child, a **Children** section, and next
 steps that steer them. The agent messages a child only after you reply go.
+The built-in prompts put the progress in a ```` ```progress ```` block, which the chat draws as bars coloured by
+state: green done, the accent colour in progress, amber waiting or blocked, grey not started. A line about a child
+thread carries the child's id (`{thr_…}`, hidden in the chat), and shimmers in rainbow colours while that child is
+working, so you see whether to act or wait.
 **Ultrastatus**, next to it, is the heavy version for a long-running job: it sends the **Ultrastatus prompt**
 setting (empty uses the built-in one). The agent rebuilds the whole job from the thread, reads every child thread
 that is not done, checks each claim against its source (a pull request's state, what is really live, a test run)

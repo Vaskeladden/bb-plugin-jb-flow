@@ -43,8 +43,8 @@ export const DEFAULT_STATUS_PROMPT = [
   "**Health:** <only if this thread changed code: the whole branch so far, not just the last step. Entropy −2…+2 (− simpler, + more machinery or duplication) · Performance −2…+2 (runtime work or waiting) · Vision: supports, mixed, deviates or unknown. One short reason each.>",
   "",
   "### Progress",
-  "One fenced block, one line per milestone, each named in a few plain words:",
-  "```",
+  "One ```progress block, one line per milestone, each named in a few plain words. The chat draws it as coloured bars:",
+  "```progress",
   "[██████████] Milestone A   done",
   "[██████░░░░] Milestone B   60%  ← here",
   "[░░░░░░░░░░] Milestone C",
@@ -111,8 +111,8 @@ export const DEFAULT_ULTRASTATUS_PROMPT = [
   "**State:** <one of: Running (you keep working after this) · Needs me (you can't go on without my answer) · Autopilot (it goes on without me: CI, a deploy, another person) · Ready (nothing left for you)>",
   "",
   "### Progress",
-  "One fenced block, one line per workstream, each named in a few plain words. A workstream is done only when every piece in it is checked:",
-  "```",
+  "One ```progress block, one line per workstream, each named in a few plain words. A workstream is done only when every piece in it is checked. The chat draws it as coloured bars:",
+  "```progress",
   "[██████████] Workstream A   done",
   "[██████░░░░] Workstream B   60%  ← here",
   "[░░░░░░░░░░] Workstream C",
@@ -281,7 +281,7 @@ export function childrenSection(parentId: string, children: readonly ChildThread
     "How to use it:",
     "- The list can be old or thin. For a child that is not done and whose line does not tell you where it stands, read its last reply with `bb thread output <id>` before you write. Only read: do not message a child to write this report.",
     "- **Goal**, **Done**, **Next** and **Blocked** are about the whole job: this thread and its children together. **State** is still about this thread alone.",
-    "- Under `### Progress`, after your own milestones, give each child that is not done its own line, named by what it does in a few plain words. Count the finished ones in one line (\"14 of 29 child threads done\").",
+    "- Under `### Progress`, after your own milestones, give each child that is not done its own line, named by what it does in a few plain words. End that line with the child's id in braces, like `{thr_abc123}`: the chat hides the id and shows the line in rainbow colours while that child is working. Count the finished ones in one line (\"14 of 29 child threads done\").",
     "- Add a section `### Children` between Progress and Next steps. One line per child that is not done, those that wait for me first: `**<what it does>** · <state> · <what it does now, or what it waits for>`. End with one line for the finished ones.",
     "- Under `### Next steps`, include what moves the children: answer a child's question, tell one to go on, ship one's pull request, stop one nobody needs. Name the child in each step. When I reply go, do those steps by messaging the child (`bb thread tell <id> '<message>'`). Do not message them before that.",
   ].join("\n");
@@ -307,6 +307,7 @@ export function ultrastatusChildrenSection(parentId: string, children: readonly 
     "- Each child's work is a row in the matrix, under the workstream it belongs to, named by what it does and not by its id. Several children on one piece of work share a row. With many finished children, a workstream may show them as one checked row with a count.",
     "- After the matrix, show the children that are not done (a `Threads()` block shows them live when the chat renders UI), those that wait for me first, with what each does now or waits for.",
     "- **Goal**, **Done**, **Next**, **Blocked** and `### Progress` are about the whole job: this thread and its children together. **State** is still about this thread alone.",
+    "- In `### Progress`, end the line of each workstream a child that is not done works on with that child's id in braces, like `{thr_abc123}` (several children: each id). The chat hides the ids and shows the line in rainbow colours while one of them is working.",
     "- Under `### Next steps`, include what moves the children: answer a child's question, tell one to go on, ship one's pull request, stop one nobody needs. Name the child in each step. When I reply go, do those steps by messaging the child (`bb thread tell <id> '<message>'`). Do not message them before that.",
   ].join("\n");
 }
