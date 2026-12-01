@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CI_TIMEOUT_MS, logTargetOf, NO_CHECKS_AFTER_MS, stepCiWatch, type CiWatch } from "./ci-watch.ts";
-import type { PrLight, Verdict } from "./hub-model.ts";
+import { checksVerdict, type PrDetail, type PrLight, type Verdict } from "./hub-model.ts";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 const watch = (over: Partial<CiWatch> = {}): CiWatch => ({ threadId: "t1", repo: "acme/web-app", pr: 12, watchFor: "both", since: NOW - 60_000, headSha: "abc1234def", ...over });
@@ -24,7 +24,7 @@ const pr = (over: Partial<PrLight> = {}): PrLight => ({
   ...over,
 });
 const green: Verdict = { kind: "green", required: [], passed: 10, total: 10, optionalFailed: [], more: 0, pending: 0, note: null };
-const pending: Verdict = { kind: "pending", pending: 3, waitingFor: "required Merge Gate (queued or running)" };
+const pending: Verdict = { kind: "pending", pending: 3, waitingFor: "required Merge Gate (queued or running)", failed: [], gates: ["Merge Gate"] };
 const lint = { name: "Lint", conclusion: "failure", url: "https://github.com/acme/web-app/actions/runs/77/job/1" };
 const failed: Verdict = { kind: "failed", blocking: [lint], optionalFailed: [], more: 0, pending: 40, note: null };
 
@@ -116,4 +116,84 @@ test("C12: three hours without news ends the watch; a quiet one ends silently", 
   assert.deepEqual(quiet.notes, []);
   assert.equal(quiet.done, true);
   assert.equal(quiet.report, true);
+});
+
+// --- early failure: a check run fails while the required gate still runs ---------------
+
+const running = { total: 50, pending: 40, failed: 1, passed: 9 };
+const lintFailedEarly: Verdict = { kind: "pending", pending: 40, waitingFor: "required Merge Gate (queued or running)", failed: [lint], gates: ["Merge Gate"] };
+
+test("early failure: wakes a checks watch at once with the head and the failed job's log", () => {
+  const step = stepCiWatch(watch({ watchFor: "checks" }), pr({ counts: running }), lintFailedEarly, "sam", NOW);
+  assert.deepEqual(step.notes, ["Early failure on web-app#12 at abc1234: Lint failed; Merge Gate still running."]);
+  assert.equal(step.done, true);
+  assert.equal(step.report, true);
+  assert.equal(step.logOf, lint);
+});
+
+test("early failure on a 'both' watch reports once, then listens quietly for reviews", () => {
+  const first = stepCiWatch(watch(), pr({ counts: running }), lintFailedEarly, "sam", NOW);
+  assert.equal(first.report, true);
+  assert.equal(first.done, false);
+  assert.equal(first.watch.watchFor, "reviews");
+  assert.equal(first.watch.quiet, true);
+  const again = stepCiWatch(first.watch, pr({ counts: running }), lintFailedEarly, "sam", NOW + 60_000);
+  assert.equal(again.report, false);
+  assert.deepEqual(again.notes, []);
+  const review = { reviews: [{ author: "alex", state: "COMMENTED", body: "Nit", at: NOW + 90_000 }], comments: [] };
+  const later = stepCiWatch(first.watch, pr({ counts: running, feedback: review }), lintFailedEarly, "sam", NOW + 120_000);
+  assert.equal(later.notes[0], "Review from alex: COMMENTED — Nit");
+  assert.equal(later.done, true);
+});
+
+test("early failure without a known gate names the running checks", () => {
+  const unknown: Verdict = { ...lintFailedEarly, gates: [] } as Verdict;
+  const step = stepCiWatch(watch({ watchFor: "checks" }), pr({ counts: running }), unknown, "sam", NOW);
+  assert.deepEqual(step.notes, ["Early failure on web-app#12 at abc1234: Lint failed; 40 checks still running."]);
+});
+
+test("early_failure false waits for the required checks' verdict, as before", () => {
+  const off = stepCiWatch(watch({ watchFor: "checks", earlyFailure: false }), pr({ counts: running }), lintFailedEarly, "sam", NOW);
+  assert.equal(off.report, false);
+  assert.deepEqual(off.notes, []);
+  // A watch stored before the option existed has no field: on.
+  const stored = watch({ watchFor: "checks" });
+  delete stored.earlyFailure;
+  assert.equal(stepCiWatch(stored, pr({ counts: running }), lintFailedEarly, "sam", NOW).done, true);
+});
+
+test("a required check failing still reports the failed verdict, early failure on or off", () => {
+  for (const earlyFailure of [true, false]) {
+    const step = stepCiWatch(watch({ watchFor: "checks", earlyFailure }), pr({ counts: running }), failed, "sam", NOW);
+    assert.match(step.notes[0]!, /^❌ CI failed on web-app#12 \(abc1234\): Lint\./);
+    assert.equal(step.done, true);
+  }
+});
+
+test("early failure: a cancelled run does not wake, and a new push starts over on the new head", () => {
+  const gate = { name: "Merge Gate", state: "pending" as const, startedAt: NOW - 1000, url: null };
+  const read = (headSha: string, conclusion: string): PrDetail => ({
+    headSha,
+    counts: running,
+    suites: [{ failed: [{ ...lint, conclusion }], failedMore: 0, required: [{ name: "Build", state: "passed", startedAt: NOW - 2000, url: null }, gate] }],
+    statuses: [],
+    incomplete: false,
+    lightCounts: running,
+    readAt: NOW,
+  });
+  const rules = { names: ["Build", "Merge Gate"], classicUnreadable: false };
+  const verdictOf = (light: PrLight, detail: PrDetail) => checksVerdict(light, detail, rules);
+  // Cancelled: keeps waiting.
+  const cancelled = stepCiWatch(watch({ watchFor: "checks" }), pr({ counts: running }), verdictOf(pr({ counts: running }), read("abc1234def", "cancelled")), "sam", NOW);
+  assert.equal(cancelled.report, false);
+  // A push: the old head's failure says nothing about the new one.
+  const pushed = pr({ counts: running, headSha: "fff0000aaa" });
+  const stale = stepCiWatch(cancelled.watch, pushed, verdictOf(pushed, read("abc1234def", "failure")), "sam", NOW + 60_000);
+  assert.equal(stale.report, false);
+  assert.equal(stale.watch.headSha, "fff0000aaa");
+  assert.equal(stale.watch.since, NOW + 60_000);
+  // The new head's own failure wakes, with its sha.
+  const fresh = stepCiWatch(stale.watch, pushed, verdictOf(pushed, read("fff0000aaa", "failure")), "sam", NOW + 120_000);
+  assert.deepEqual(fresh.notes, ["Early failure on web-app#12 at fff0000: Lint failed; Merge Gate still running."]);
+  assert.equal(fresh.logOf?.url, lint.url);
 });

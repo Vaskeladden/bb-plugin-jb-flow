@@ -97,6 +97,42 @@ test("green and failed lines", () => {
   assert.equal(checksVerdict(light({ counts: failing }), gateRunning, RULES).kind, "pending");
 });
 
+test("pending lists the check runs that already failed on this head, for an early wake-up: not cancelled, not a gate", () => {
+  const running = { total: 552, pending: 300, failed: 5, passed: 247 };
+  const gateRunning = { name: "Merge Gate", state: "pending" as const, startedAt: NOW - 1000, url: null };
+  const read = detail({
+    counts: running,
+    suites: [
+      {
+        failed: [
+          { name: "Lint", conclusion: "failure", url: "l" },
+          { name: "E2E", conclusion: "timed_out", url: "e" },
+          { name: "Setup", conclusion: "startup_failure", url: null },
+          { name: "Old build", conclusion: "cancelled", url: "c" },
+          { name: "Draft Gate", conclusion: "failure", url: "d" },
+        ],
+        failedMore: 0,
+        required: [passed("Build"), gateRunning],
+      },
+    ],
+  });
+  const verdict = checksVerdict(light({ counts: running }), read, RULES, { "Merge Gate": "Draft Gate" });
+  assert.equal(verdict.kind, "pending");
+  assert.deepEqual(verdict.kind === "pending" && [verdict.failed.map((check) => check.name), verdict.gates], [["Lint", "E2E", "Setup"], ["Merge Gate"]]);
+  // Only cancelled: nothing to wake for.
+  const cancelled = detail({ counts: running, suites: [{ failed: [{ name: "Old build", conclusion: "cancelled", url: "c" }], failedMore: 0, required: [passed("Build"), gateRunning] }] });
+  const quiet = checksVerdict(light({ counts: running }), cancelled, RULES);
+  assert.deepEqual(quiet.kind === "pending" && quiet.failed, []);
+  // A read of another head, or none this cycle, says nothing about this head's failures.
+  const other = checksVerdict(light({ counts: running }), { ...read, headSha: "fff0000aaa" }, RULES);
+  assert.deepEqual(other.kind === "pending" && other.failed, []);
+  const none = checksVerdict(light({ counts: running }), undefined, RULES);
+  assert.deepEqual(none.kind === "pending" && none.failed, []);
+  // Required checks unknown: a failed run still wakes the watch.
+  const unknown = checksVerdict(light({ counts: running }), read, null);
+  assert.deepEqual(unknown.kind === "pending" && [unknown.failed.map((check) => check.name), unknown.gates], [["Lint", "E2E", "Setup", "Draft Gate"], []]);
+});
+
 test("the draft line names the stand-in and says the required check runs when the PR is marked ready", () => {
   const counts = { total: 40, pending: 0, failed: 0, passed: 40 };
   const read = detail({ counts, suites: [{ failed: [], failedMore: 0, required: [passed("Build"), passed("Draft Gate")] }] });
@@ -109,7 +145,7 @@ test("the draft line names the stand-in and says the required check runs when th
 
 test("pending says what it waits for", () => {
   const notRead = checksVerdict(light(), undefined, RULES);
-  assert.deepEqual(notRead, { kind: "pending", pending: 0, waitingFor: "check details not read this cycle" });
+  assert.deepEqual(notRead, { kind: "pending", pending: 0, waitingFor: "check details not read this cycle", failed: [], gates: [] });
   const unknown = checksVerdict(light(), detail(), null);
   const allChecks = checksVerdict(light(), detail({ suites: [] }), { names: [], classicUnreadable: true });
   assert.equal(allChecks.kind === "green" && verdictText(light(), allChecks), "✅ CI is green on web-app#12 (abc1234) (required checks not readable; judged on all checks): 552 checks passed.");

@@ -19,6 +19,9 @@
 // GitHub won't show (403/404) and whose rulesets require nothing; the message
 // says so. Any other failure reading it leaves the required checks unknown.
 // Failed checks that are not required are named in the green or failed line.
+// A PENDING verdict from a detail read of the current head lists the check
+// runs that already failed there (`failed`: failure, timed out, startup
+// failure; never cancelled), so a CI watch can wake early (ci-watch.ts).
 //
 // A draft PR whose CI runs a lighter set may name its gate differently, such
 // as Draft Gate in place of Merge Gate. `draftGates` (Advanced config) maps a
@@ -107,7 +110,12 @@ export type Attention = ReturnType<typeof attentionOf>;
 export type RequiredState = { name: string; state: CheckState | "missing"; url: string | null };
 export type Verdict =
   | { kind: "none" }
-  | { kind: "pending"; pending: number; waitingFor: string }
+  /**
+   * `failed`: check runs that already failed (failure, timed_out, startup_failure) in this cycle's
+   * detail read of the current head, gates excluded; empty without such a read. `gates`: the
+   * required checks not passed yet, when known.
+   */
+  | { kind: "pending"; pending: number; waitingFor: string; failed: FailedCheck[]; gates: string[] }
   | { kind: "failed"; blocking: FailedCheck[]; optionalFailed: FailedCheck[]; more: number; pending: number; note: string | null }
   | { kind: "green"; required: string[]; passed: number; total: number; optionalFailed: FailedCheck[]; more: number; pending: number; note: string | null }
   /** A draft PR whose stand-ins passed in place of the required checks they stand in for (`standIns`), with every other required check. */
@@ -385,7 +393,12 @@ function gatedStates(light: PrLight, detail: PrDetail, names: string[], draftGat
   });
 }
 
-const pendingVerdict = (pending: number, waitingFor: string): Verdict => ({ kind: "pending", pending, waitingFor });
+const pendingVerdict = (pending: number, waitingFor: string, failed: FailedCheck[] = [], gates: string[] = []): Verdict => ({ kind: "pending", pending, waitingFor, failed, gates });
+/** Conclusions that wake a CI watch early. Cancelled is not one: a newer push or a stopped run cancels jobs that did not fail. */
+const EARLY_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
+/** The failed check runs of a detail read that wake a watch early; gates (and stand-ins) decide the verdict themselves. */
+const earlyFailures = (detail: PrDetail, gates: string[]): FailedCheck[] =>
+  detail.suites.flatMap((suite) => suite.failed).filter((check) => EARLY_FAILURE.has(check.conclusion) && !gates.includes(check.name));
 const ALL_CHECKS_NOTE = "required checks not readable; judged on all checks";
 
 /**
@@ -397,8 +410,8 @@ export function checksVerdict(light: PrLight, detail: PrDetail | undefined, requ
   const pending = light.counts.pending;
   if (!detail) return pendingVerdict(pending, "check details not read this cycle");
   if (detail.headSha !== light.headSha) return pendingVerdict(pending, "a newer push");
-  if (required === null) return pendingVerdict(pending, "the base branch's required checks (could not read them)");
-  if (detail.incomplete) return pendingVerdict(pending, `more than ${DETAIL_SUITES} check suites; required checks may be among those not read`);
+  if (required === null) return pendingVerdict(pending, "the base branch's required checks (could not read them)", earlyFailures(detail, []));
+  if (detail.incomplete) return pendingVerdict(pending, `more than ${DETAIL_SUITES} check suites; required checks may be among those not read`, earlyFailures(detail, detailNames(required.names, draftGates)));
   const counts = detail.counts;
   const failedStatuses = detail.statuses.filter((status) => status.state === "failed").map((status) => ({ name: status.name, conclusion: "failure", url: status.url }));
   const allFailed = [...detail.suites.flatMap((suite) => suite.failed), ...failedStatuses];
@@ -430,11 +443,11 @@ export function checksVerdict(light: PrLight, detail: PrDetail | undefined, requ
   }
   // A draft PR's CI may run another gate in place of a required one; with none mapped, say how.
   const draftHint = light.isDraft && Object.keys(draftGates).length === 0 ? "; draft PR: if its CI runs another gate on drafts, map it in draftGates" : "";
-  const waiting = states
-    .filter((state) => state.state !== "passed")
+  const notPassed = states.filter((state) => state.state !== "passed");
+  const waiting = notPassed
     .map((state) => `${state.name} (${state.state === "missing" ? `not created yet${draftHint}` : "queued or running"})`)
     .join(", ");
-  return pendingVerdict(counts.pending, `required ${waiting}`);
+  return pendingVerdict(counts.pending, `required ${waiting}`, earlyFailures(detail, gates), notPassed.map((state) => state.name));
 }
 
 /**

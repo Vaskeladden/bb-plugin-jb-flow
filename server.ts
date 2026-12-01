@@ -825,7 +825,7 @@ export default async function plugin(bb: BbPluginApi) {
   /** Watch every open PR the thread created; fall back to its branch PR. */
   async function watchThreadCi(
     threadId: string,
-    options: { pr?: number; repo?: string; watchFor?: "checks" | "reviews" | "both" },
+    options: { pr?: number; repo?: string; watchFor?: "checks" | "reviews" | "both"; earlyFailure?: boolean },
   ) {
     // A bare PR number: use the repo of this thread's own PR with that number.
     if (options.pr !== undefined && options.repo === undefined) {
@@ -1404,7 +1404,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
   bb.agents.registerTool({
     name: "wait_for_ci",
     description:
-      "Wait for a GitHub PR's CI checks and/or new reviews/comments without polling. Registers a watch and returns immediately; when the base branch's required checks pass, a required check fails (at once, with its log, even while others still run), a review or comment arrives, or the PR merges/closes, a message is sent to this thread once it is idle; nothing is sent while it is still working. Only checks GitHub marks required decide: if the only required check is a gate that waits for every job, a failed job is reported when the gate fails, not before. Failed checks that are not required are named in the message. End your turn after calling it.",
+      "Wait for a GitHub PR's CI checks and/or new reviews/comments without polling. Registers a watch and returns immediately; when the base branch's required checks pass, a required check fails (at once, with its log, even while others still run), any check run fails while the required checks still run (early failure, with its log; see early_failure), a review or comment arrives, or the PR merges/closes, a message is sent to this thread once it is idle; nothing is sent while it is still working. Only checks GitHub marks required decide whether CI passed. Failed checks that are not required are named in the message. End your turn after calling it.",
     instructions:
       "Never poll CI or PR state in loops (no `gh pr checks --watch`, `gh run watch`, `until gh ...; sleep`, or repeated `gh pr view`). After pushing or opening a PR, call wait_for_ci (pr optional: defaults to this branch's PR) and end your turn; you'll be messaged with the result once you're idle. Nothing arrives while you keep working, so check pr_status before relying on a PR's state. For a review loop use for: \"both\".",
     parameters: z.object({
@@ -1415,10 +1415,14 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
         .optional()
         .describe("owner/name of the PR's repo. Needed when the PR is not in this thread's project repo and this thread didn't create it"),
       for: z.enum(["checks", "reviews", "both"]).optional().describe("What to wait for (default both)"),
+      early_failure: z
+        .boolean()
+        .optional()
+        .describe("Default true: wake at the first failed check run on the PR's current head, with its log, instead of waiting for the required checks to finish; false waits for the required checks' verdict"),
     }),
-    async execute({ pr, repo, for: watchFor }, ctx) {
+    async execute({ pr, repo, for: watchFor, early_failure: earlyFailure }, ctx) {
       try {
-        const watches = await watchThreadCi(ctx.threadId, { pr, repo, watchFor });
+        const watches = await watchThreadCi(ctx.threadId, { pr, repo, watchFor, earlyFailure });
         return `Watching ${watches.map((watch) => `${watch.repo}#${watch.pr}`).join(", ")} for ${watches[0]!.watchFor}. End your turn now; a message will arrive when there's news.`;
       } catch (error) {
         return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true };
@@ -1527,7 +1531,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     "  bb jb-flow needs-me [--json]                         Threads waiting on you",
     "  bb jb-flow states [--json]                           Every thread's state and why, with counts",
     "  bb jb-flow next                                      Open the next thread that needs you",
-    "  bb jb-flow wait-ci [--pr <n>] [--repo owner/name] [--for checks|reviews|both] [--self|<thread-id>]",
+    "  bb jb-flow wait-ci [--pr <n>] [--repo owner/name] [--for checks|reviews|both] [--no-early-failure] [--self|<thread-id>]",
     "  bb jb-flow wait-run <run-id|url> [--repo owner/name] [--self|<thread-id>]  Message a thread when an Actions run ends",
     "  bb jb-flow watches [--json]                          Auto-continues, release waiters, CI watches",
     "  bb jb-flow prs [--self|<thread-id>] [--json]         PRs a thread created (all repos, stack order)",
@@ -1654,7 +1658,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       { name: "states", summary: "Every live thread's state (Running, Needs me, Autopilot, Ready) and why", usage: "bb jb-flow states [--json]" },
       { name: "moves", summary: "Recent section moves and what made them", usage: "bb jb-flow moves [<thread-id>] [--json]" },
       { name: "next", summary: "Open the next thread that needs you", usage: "bb jb-flow next" },
-      { name: "wait-ci", summary: "Message a thread when its PR's CI finishes or reviews arrive", usage: "bb jb-flow wait-ci [--pr <n>] [--for checks|reviews|both] [--self|<thread-id>]" },
+      { name: "wait-ci", summary: "Message a thread when its PR's CI finishes or reviews arrive", usage: "bb jb-flow wait-ci [--pr <n>] [--for checks|reviews|both] [--no-early-failure] [--self|<thread-id>]" },
       { name: "wait-run", summary: "Message a thread when one GitHub Actions run finishes", usage: "bb jb-flow wait-run <run-id|url> [--repo owner/name] [--self|<thread-id>]" },
       { name: "prs", summary: "List the PRs a thread created, across repos, in stack order", usage: "bb jb-flow prs [--self|<thread-id>] [--json]" },
       { name: "pr-link", summary: "Link (or --remove) a PR to a thread", usage: "bb jb-flow pr-link <pr-url> [--self|<thread-id>] [--remove]" },
@@ -1734,7 +1738,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
               if (prFlag !== -1 && (index === prFlag || index === prFlag + 1)) return false;
               if (forFlag !== -1 && (index === forFlag || index === forFlag + 1)) return false;
               if (repoFlag !== -1 && (index === repoFlag || index === repoFlag + 1)) return false;
-              return true;
+              return arg !== "--no-early-failure";
             });
             const threadId = resolveThread(positional[0] ?? "--self");
             if (threadId === undefined) break;
@@ -1743,6 +1747,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
               pr: prFlag === -1 ? undefined : Number(args[prFlag + 1]),
               watchFor,
               repo: repoFlag === -1 ? undefined : args[repoFlag + 1],
+              earlyFailure: !args.includes("--no-early-failure"),
             });
             return {
               exitCode: 0,

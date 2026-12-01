@@ -21,6 +21,11 @@ export type CiWatch = {
   headSha: string | null;
   /** "both" after its checks were reported: keep listening for reviews, end silently. */
   quiet?: boolean;
+  /**
+   * Wake at the first failed check run on the current head while the required checks still run
+   * (`wait_for_ci` `early_failure`). Absent (watches stored before the option) means on.
+   */
+  earlyFailure?: boolean;
 };
 
 export type CiStep = {
@@ -59,6 +64,11 @@ export function stepCiWatch(input: CiWatch, light: PrLight, verdict: Verdict, me
     if (verdict.kind === "green" || verdict.kind === "draft" || verdict.kind === "failed") {
       notes.push(verdictText(light, verdict));
       if (verdict.kind === "failed") logOf = verdict.blocking.find((check) => check.url) ?? null;
+      concluded = true;
+    } else if (verdict.kind === "pending" && verdict.failed.length > 0 && watch.earlyFailure !== false) {
+      // A job failed while the gate still runs: wake now with its log, not when the gate finishes.
+      notes.push(earlyFailureText(watch, light, verdict));
+      logOf = verdict.failed.find((check) => check.url) ?? null;
       concluded = true;
     } else if (verdict.kind === "none" && now - watch.since > NO_CHECKS_AFTER_MS) {
       notes.push(`${short(watch.repo)}#${watch.pr} has no CI checks after 10 minutes; nothing to wait for.`);
@@ -100,6 +110,13 @@ export function stepCiWatch(input: CiWatch, light: PrLight, verdict: Verdict, me
   const report = done || reviewNews || checksReported;
   if (report && !done) watch.reviewsSince = now;
   return { notes, done, report, logOf, watch };
+}
+
+/** «Early failure on web-app#12 at abc1234: Lint failed; Merge Gate still running.» */
+function earlyFailureText(watch: CiWatch, light: PrLight, verdict: Extract<Verdict, { kind: "pending" }>): string {
+  const jobs = verdict.failed.map((check) => check.name).join(", ");
+  const running = verdict.gates.length > 0 ? verdict.gates.join(", ") : `${verdict.pending} check${verdict.pending === 1 ? "" : "s"}`;
+  return `Early failure on ${short(watch.repo)}#${watch.pr} at ${light.headSha.slice(0, 7)}: ${jobs} failed; ${running} still running.`;
 }
 
 /** The run and job behind a check's details link (`…/actions/runs/<run>/job/<job>`), for its failed log. */

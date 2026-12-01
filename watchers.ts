@@ -12,7 +12,8 @@
 // - CI watcher: agents call `wait_for_ci` instead of polling `gh` in loops; the
 //   hub (pr-hub.ts) reads every watched PR in one shared query and the thread
 //   is messaged when its required checks pass, a required check
-//   fails, reviews/comments arrive, or the PR merges. A thread that is still
+//   fails, any check run fails while they still run (early failure, unless
+//   switched off), reviews/comments arrive, or the PR merges. A thread that is still
 //   working is left alone; its news arrives as one message once it goes idle.
 import { everyThread } from "./all-threads.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -329,7 +330,7 @@ export function createWatchers(
 
   async function watchCi(
     threadId: string,
-    options: { pr?: number; watchFor?: CiWatch["watchFor"]; repo?: string },
+    options: { pr?: number; watchFor?: CiWatch["watchFor"]; repo?: string; earlyFailure?: boolean },
   ) {
     const thread = await bb.sdk.threads.get({ threadId });
     const slug = options.repo ?? (await projectFor(thread)).slug;
@@ -361,7 +362,7 @@ export function createWatchers(
       );
     }
     const key = `${threadId}:${slug}#${pr}`;
-    const watch: CiWatch = { threadId, repo: slug, pr, watchFor: options.watchFor ?? "both", since: Date.now(), headSha: null };
+    const watch: CiWatch = { threadId, repo: slug, pr, watchFor: options.watchFor ?? "both", since: Date.now(), headSha: null, earlyFailure: options.earlyFailure ?? true };
     await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
       all[key] = watch;
     });
