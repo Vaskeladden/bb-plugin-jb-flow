@@ -234,6 +234,30 @@ test("called again after an early failure, also after a plugin reload: no wake o
   assert.deepEqual(records().map((record) => record.headSha), ["fff0000aaa"]);
 });
 
+test("a 'both' watch: what it reported early is kept at once, so a new call on the same head (also after a reload) stays quiet on it", async () => {
+  const world: World = { prState: "OPEN", checks: "lint-early" };
+  const first = setup(world);
+  await first.watchers.watchCi("t1", { pr: 12 });
+  await first.hub.cycle();
+  assert.match(first.sent[0]!.text, /Early failure on web-app#12 at abc1234: Lint failed;/);
+  // Still listening for reviews, and the record is already stored.
+  const [live] = Object.values(first.kv.get("ciWatches") as Record<string, { watchFor: string; quiet?: boolean }>);
+  assert.deepEqual([live!.watchFor, live!.quiet], ["reviews", true]);
+  assert.equal(Object.keys(first.kv.get("ciReported") as object).length, 1);
+  // Called again, replacing the quiet watch; then a fresh hub reads Lint's failure again.
+  await first.watchers.watchCi("t1", { pr: 12 });
+  const reloaded = setup(world, "idle", first.kv);
+  await reloaded.hub.cycle();
+  assert.ok(reloaded.calls.some((args) => args[1] === "graphql" && args[3]!.includes("checkSuites(first")));
+  assert.equal(reloaded.sent.length, 0);
+  // Without the stored record, the replaced watch's own list still counts.
+  first.kv.set("ciReported", {});
+  await reloaded.watchers.watchCi("t1", { pr: 12 });
+  const again = setup(world, "idle", first.kv);
+  await again.hub.cycle();
+  assert.equal(again.sent.length, 0);
+});
+
 test("a closed PR drops what was reported on it", async () => {
   const world: World = { prState: "OPEN", checks: "lint-early" };
   const { hub, watchers, kv } = setup(world);

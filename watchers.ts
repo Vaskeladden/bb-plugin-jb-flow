@@ -368,18 +368,12 @@ export function createWatchers(
     }
     const key = `${threadId}:${slug}#${pr}`;
     // Failures this thread was already told about on the PR's head: only new ones wake it early.
-    const reported = (await get<Record<string, ReportedRecord>>("ciReported", {}))[key];
-    const watch: CiWatch = {
-      threadId,
-      repo: slug,
-      pr,
-      watchFor: options.watchFor ?? "both",
-      since: Date.now(),
-      headSha: null,
-      earlyFailure: options.earlyFailure ?? true,
-      ...(reported ? { reported: { headSha: reported.headSha, checks: reported.checks } } : {}),
-    };
+    // From the watch this one replaces (a "both" watch listening for reviews), else the kept record.
+    const record = (await get<Record<string, ReportedRecord>>("ciReported", {}))[key];
+    let watch: CiWatch = { threadId, repo: slug, pr, watchFor: options.watchFor ?? "both", since: Date.now(), headSha: null, earlyFailure: options.earlyFailure ?? true };
     await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
+      const reported = all[key]?.reported ?? (record ? { headSha: record.headSha, checks: record.checks } : undefined);
+      watch = reported ? { ...watch, reported } : watch;
       all[key] = watch;
     });
     changed();
@@ -439,11 +433,10 @@ export function createWatchers(
       }
       const step = stepCiWatch(watch, light, verdict, view.login, Date.now());
       watches[key] = step.watch;
-      if (step.done) {
-        // Keep what this thread was told early on this head, for a watch it starts again.
-        if (step.watch.reported && light.state === "OPEN") keepReported.set(key, { ...step.watch.reported, threadId: watch.threadId, repo: watch.repo, pr: watch.pr, at: Date.now() });
-        else keepReported.set(key, null);
-      }
+      // Keep what this thread was told early on this head as soon as it is told, for a watch it
+      // starts again: a "both" watch goes on listening for reviews, and a new call replaces it.
+      if (light.state !== "OPEN") keepReported.set(key, null);
+      else if (step.watch.reported) keepReported.set(key, { ...step.watch.reported, threadId: watch.threadId, repo: watch.repo, pr: watch.pr, at: Date.now() });
       if (!step.report) continue;
       const entry = outbox.get(watch.threadId) ?? { notes: [], stillWatching: false };
       if (!step.done) entry.stillWatching = true;
@@ -459,16 +452,6 @@ export function createWatchers(
         delete watches[key];
         removed.add(key);
       }
-    }
-    for (const [threadId, entry] of outbox) {
-      const others = Object.values(watches).filter((watch) => watch.threadId === threadId).length;
-      const suffix =
-        entry.stillWatching || others > 0
-          ? `\n\n(Still watching ${others} PR${others === 1 ? "" : "s"}; you'll get another message when there's news.)`
-          : "";
-      await tell(threadId, `[ci watcher] ${entry.notes.join("\n\n")}${suffix}`).catch((error) =>
-        bb.log.warn(`ci notify: ${String(error)}`),
-      );
     }
     await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
       for (const key of removed) delete all[key];
@@ -489,6 +472,17 @@ export function createWatchers(
         if (stale || Date.now() - record.at > REPORTED_KEEP_MS) delete all[key];
       }
     });
+    // Stored first, so a thread that acts on the message at once finds what it was told.
+    for (const [threadId, entry] of outbox) {
+      const others = Object.values(watches).filter((watch) => watch.threadId === threadId).length;
+      const suffix =
+        entry.stillWatching || others > 0
+          ? `\n\n(Still watching ${others} PR${others === 1 ? "" : "s"}; you'll get another message when there's news.)`
+          : "";
+      await tell(threadId, `[ci watcher] ${entry.notes.join("\n\n")}${suffix}`).catch((error) =>
+        bb.log.warn(`ci notify: ${String(error)}`),
+      );
+    }
     changed();
   }
 
