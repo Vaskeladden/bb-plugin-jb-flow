@@ -1654,15 +1654,33 @@ function TriageThreadList({
       ]),
     [groups, treeNodes],
   );
-  const { isCollapsed, toggle, reveal } = useCollapsed(defaults);
+  const { isCollapsed, toggle: toggleStored, reveal } = useCollapsed(defaults);
+  // Opening a thread reveals its section and the families above it, so its row
+  // is visible, but never its own children: a family opens only from its
+  // arrow. The path is revealed again when the thread moves (state loading,
+  // an update that changes its lane), but never a row the user opened or
+  // closed since opening this thread.
+  const touched = useRef<{ threadId: string | null; ids: Set<string> }>({ threadId: null, ids: new Set() });
+  const touchedHere = (id: string) => touched.current.threadId === activeThreadId && touched.current.ids.has(id);
+  const toggle = useCallback((id: string) => {
+    if (touched.current.threadId !== activeThreadId) touched.current = { threadId: activeThreadId, ids: new Set() };
+    touched.current.ids.add(id);
+    toggleStored(id);
+  }, [activeThreadId, toggleStored]);
   const activePath = groups.flatMap((group) => group.threads.flatMap((thread) => {
     const node = treeNodes.get(thread.id)!;
     if (!flattenThreadTree([node]).some((item) => item.id === activeThreadId)) return [];
     return [group.id, ...Array.from(treeNodes.values())
-      .filter((candidate) => flattenThreadTree([candidate]).some((item) => item.id === activeThreadId))
+      .filter((candidate) => flattenThreadTree(candidate.children).some((item) => item.id === activeThreadId))
       .map((candidate) => `thread:${candidate.thread.id}`)];
   })).join("\n");
-  useEffect(() => { if (activePath) reveal(activePath.split("\n")); }, [activeThreadId, activePath, reveal]);
+  useEffect(() => {
+    if (touched.current.threadId !== activeThreadId) touched.current = { threadId: activeThreadId, ids: new Set() };
+  }, [activeThreadId]);
+  useEffect(() => {
+    const ids = activePath ? activePath.split("\n").filter((id) => !touchedHere(id)) : [];
+    if (ids.length) reveal(ids);
+  }, [activeThreadId, activePath, reveal]);
 
   if (status === "loading" || (!workspaceReady && selectedWorkspace !== null)) {
     return (
