@@ -11,6 +11,7 @@
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { beforeClear, latestClear } from "./context-clear";
 
 export const COPY_PLUGIN = "genui";
 export const COPY_METHOD = "copy_run";
@@ -47,6 +48,8 @@ export function createStatusCopies(bb: BbPluginApi, record: (sourceId: string, r
     if (reply === "") return;
     const { sourceId } = pending.data;
     await bb.storage.kv.delete(pendingKey(thread.id));
+    // Asked before the thread's context was cleared: the report is about the old conversation.
+    if (beforeClear(pending.data.at, await latestClear(bb.sdk.threads, sourceId))) return;
     await bb.storage.kv.set(latestKey(sourceId), { copyId: thread.id, at: Date.now(), reply: reply.slice(0, COPY_REPLY_MAX) });
     await record(sourceId, reply);
   });
@@ -73,7 +76,12 @@ export function createStatusCopies(bb: BbPluginApi, record: (sourceId: string, r
     /** The report a copy wrote for this thread, while the thread's own agent has not replied since. */
     async latest(sourceId: string): Promise<CopyReport | null> {
       const parsed = latestSchema.safeParse(await bb.storage.kv.get(latestKey(sourceId)));
-      return parsed.success ? parsed.data : null;
+      if (!parsed.success || beforeClear(parsed.data.at, await latestClear(bb.sdk.threads, sourceId))) return null;
+      return parsed.data;
+    },
+    /** Drops the copy's report for this thread: its context was cleared. */
+    async forget(sourceId: string): Promise<void> {
+      await bb.storage.kv.delete(latestKey(sourceId));
     },
   };
 }

@@ -250,6 +250,15 @@ when you ask for a status (Update status says so itself, so it works in a sessio
 update never counts as an Ultrastatus: the tab says it was not checked again and when the last Ultrastatus was.
 Every board opens with five plain lines (what we are making, how far we are, what changed, what happens now,
 what it needs from you), then the bar (on a bug thread, the bug tracker) and the next steps, then each visual under a plain question.
+**Clear**, shown while the agent is idle, starts the thread over like `/clear`: the agent's memory of the
+conversation is wiped, and jb-flow forgets what it kept about it (what the last reply asked or promised, a queued
+"continue", CI, run and release watches, and the saved status report). The first click turns the button into
+**Clear context?** for four seconds; a second click clears. Child threads, the worktree, pull requests, the chat,
+tags, workspace, snooze, section and the auto-continue switch stay. From then on jb-flow reads the thread's
+history only after its latest clear, however it was cleared (also `bb thread clear`): the monitor's report,
+what the thread asks you, and each child's last report for its own clear. **Update status** and
+**Ultrastatus** tell the agent where the clear is and that the job starts there, and the first Ultrastatus
+after it starts a new status board instead of updating the old job's.
 To skip the button, turn on **Status report at hand-back**: agents then end every reply that hands the
 thread back to you (done, blocked, or waiting for your input) with that report, and the monitor keeps itself
 current. Threads pick it up when their session next starts.

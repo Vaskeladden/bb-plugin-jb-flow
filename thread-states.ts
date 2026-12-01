@@ -5,26 +5,24 @@
 import type { PrStatus } from "./prs";
 import type { FlowState } from "./server";
 
-export type ThreadStateId = "running" | "needs" | "autopilot" | "ready" | "done" | "parked";
-export const THREAD_STATES: readonly ThreadStateId[] = ["running", "needs", "autopilot", "ready", "done", "parked"];
+export type ThreadStateId = "running" | "needs" | "autopilot" | "ready" | "done";
+export const THREAD_STATES: readonly ThreadStateId[] = ["running", "needs", "autopilot", "ready", "done"];
 export const THREAD_STATE_LABEL: Record<ThreadStateId, string> = {
   running: "Running",
   needs: "Needs me",
   autopilot: "Autopilot",
   ready: "Ready",
   done: "Done",
-  parked: "Parked",
 };
 
 /** One look per state, shared by the filter chips and every thread row's icon. */
-export const THREAD_STATE_STYLE: Record<ThreadStateId, { glyph: "spinner" | "question" | "hourglass" | "check" | "pause"; tone: string }> = {
+export const THREAD_STATE_STYLE: Record<ThreadStateId, { glyph: "spinner" | "question" | "hourglass" | "check"; tone: string }> = {
   running: { glyph: "spinner", tone: "text-sky-500" },
   needs: { glyph: "question", tone: "text-amber-500" },
   autopilot: { glyph: "hourglass", tone: "text-pink-500" },
   ready: { glyph: "check", tone: "text-green-500" },
   // bb's own «Merged» purple: all work finished and landed, nothing left to commit or merge.
   done: { glyph: "check", tone: "text-[var(--pr-merged,#8b5cf6)]" },
-  parked: { glyph: "pause", tone: "text-muted-foreground" },
 };
 
 /**
@@ -55,7 +53,6 @@ export type ThreadStateThread = {
 export type ThreadStateFacts = Pick<FlowState, "awaiting" | "watching"> & {
   promised?: Record<string, number>;
   waitingOthers?: Record<string, number>;
-  parked?: Record<string, number>;
   /** Threads whose git worktree has nothing uncommitted or unmerged. */
   clean?: Record<string, number>;
   threadPrs: Record<string, readonly Pr[]>;
@@ -100,7 +97,6 @@ export function idleFor(ms: number): string {
  * 3. Autopilot: it continues without you (a watch, a fresh promise, someone else's move).
  * 4. Ready: nothing left for the agent (a green PR to ship, or finished).
  * 5. Done: Ready, and its git work is all committed and merged (no open PR).
- * Parked: you put it aside; nothing shows until it runs again or you unpark it.
  */
 export function threadState(
   thread: ThreadStateThread,
@@ -121,7 +117,6 @@ export function threadState(
     return { state: "needs", reason: "waiting for your input or permission", badges: [] };
   if (isBusy(thread))
     return { state: "running", reason: red.length > 0 ? `agent working; ${redReason}` : "agent working", badges: red.length > 0 ? ["red PR"] : [] };
-  if (facts?.parked?.[thread.id] !== undefined) return { state: "parked", reason: "parked by you", badges: [] };
   if (thread.status === "error" || thread.indicator === "unread-error")
     return { state: "needs", reason: "the last turn failed", badges: [] };
   if (facts?.awaiting[thread.id] !== undefined) return { state: "needs", reason: "asked you a question", badges: [] };

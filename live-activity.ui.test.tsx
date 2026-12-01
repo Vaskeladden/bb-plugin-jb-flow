@@ -5,6 +5,7 @@ import { MONITOR_COLLAPSE_KEY } from "./monitor-collapse";
 import type { useSdk } from "@get-bb/plugin-sdk/app";
 import {
   ActivityCard,
+  CLEAR_CONFIRM_MS,
   LiveActivityBanner,
   elapsed,
   requestThreadStatus,
@@ -666,7 +667,7 @@ it("keeps the saved report and reports a failed status request inline", async ()
   slot.lifecycle.unmount();
 });
 
-it("says so in the heading when Archive or Park fails, also with the monitor collapsed", async () => {
+it("says so in the heading when Archive or Clear fails, also with the monitor collapsed", async () => {
   localStorage.setItem(MONITOR_COLLAPSE_KEY, "true");
   const idle = {
     data: { ...data, activeBackgroundCommands: [], pendingTodos: null },
@@ -685,9 +686,8 @@ it("says so in the heading when Archive or Park fails, also with the monitor col
       onArchive: async () => {
         throw new Error("the thread still has a running command");
       },
-      parked: false,
-      onTogglePark: async () => {
-        throw new Error("offline");
+      onClear: async () => {
+        throw new Error("thread is running");
       },
     },
   );
@@ -695,26 +695,86 @@ it("says so in the heading when Archive or Park fails, also with the monitor col
   expect(failing.queryByRole("alert")).toBeNull();
   fireEvent.click(failing.getByRole("button", { name: "Archive" }));
   expect((await failing.findByRole("alert")).textContent).toBe("Could not archive the thread: the thread still has a running command");
-  fireEvent.click(failing.getByRole("button", { name: "Park" }));
-  await failing.findByText("Could not park the thread: offline");
+  fireEvent.click(failing.getByRole("button", { name: "Clear" }));
+  fireEvent.click(failing.getByRole("button", { name: "Clear context?" }));
+  await failing.findByText("Could not clear the thread: thread is running");
   expect(failing.getAllByRole("alert")).toHaveLength(1);
   failing.lifecycle.unmount();
+});
 
-  let parkedTo: boolean | null = null;
-  const working = renderSlot(
-    { component: ActivityCard },
+it("clears the thread only on a second click, which the button asks for", async () => {
+  const onClear = vi.fn(async () => {});
+  const idle = {
+    data: { ...data, activeBackgroundCommands: [], pendingTodos: null },
+    running: false,
+    startedAt: null,
+    now: 61000,
+    updatedAt: 61000,
+    connected: true,
+    monitor: savedMonitor,
+    onClear,
+  };
+  const slot = renderSlot({ component: ActivityCard }, idle);
+  const button = slot.getByRole("button", { name: "Clear" });
+  expect(button.getAttribute("title")).toContain("Child threads, code, pull requests and the chat stay");
+  fireEvent.click(button);
+  expect(onClear).not.toHaveBeenCalled();
+  fireEvent.click(slot.getByRole("button", { name: "Clear context?" }));
+  await waitFor(() => expect(onClear).toHaveBeenCalledTimes(1));
+  expect(await slot.findByRole("button", { name: "Clear" })).toBeTruthy();
+  expect(slot.queryByRole("alert")).toBeNull();
+  slot.lifecycle.unmount();
+
+  // A running thread can't be cleared, so the button isn't there.
+  const running = renderSlot({ component: ActivityCard }, { ...idle, running: true });
+  expect(running.queryByRole("button", { name: "Clear" })).toBeNull();
+  running.lifecycle.unmount();
+});
+
+it("forgets an unconfirmed Clear after a few seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    const onClear = vi.fn(async () => {});
+    const slot = renderSlot(
+      { component: ActivityCard },
+      { data: { ...data, activeBackgroundCommands: [], pendingTodos: null }, running: false, startedAt: null, now: 61000, updatedAt: 61000, connected: true, onClear },
+    );
+    fireEvent.click(slot.getByRole("button", { name: "Clear" }));
+    expect(slot.getByRole("button", { name: "Clear context?" })).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(CLEAR_CONFIRM_MS);
+    });
+    fireEvent.click(slot.getByRole("button", { name: "Clear" }));
+    expect(onClear).not.toHaveBeenCalled();
+    slot.lifecycle.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("asks the server to clear the thread from the monitor's Clear", async () => {
+  const clear = vi.fn(async () => ({ ok: true }));
+  const slot = renderSlot(
+    { component: LiveActivityBanner },
+    { runningSince: {} },
     {
-      ...idle,
-      parked: false,
-      onTogglePark: async (next: boolean) => {
-        parkedTo = next;
+      settings: { threadMonitor: true },
+      composer: { scope: { kind: "thread", threadId: "t1" }, isRunning: false },
+      sdk: {
+        subscribe: () => () => {},
+        threads: {
+          timeline: async () => ({ ...snapshot, activeBackgroundCommands: [], pendingTodos: null }),
+        },
       },
+      rpc: { thread_status: () => savedMonitor, thread_clear: clear },
     },
   );
-  fireEvent.click(working.getByRole("button", { name: "Park" }));
-  await waitFor(() => expect(parkedTo).toBe(true));
-  expect(working.queryByRole("alert")).toBeNull();
-  working.lifecycle.unmount();
+  await slot.findByText("Review the design");
+  fireEvent.click(slot.getByRole("button", { name: "Clear" }));
+  fireEvent.click(slot.getByRole("button", { name: "Clear context?" }));
+  await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
+  expect(clear.mock.calls[0]).toEqual([{ threadId: "t1" }]);
+  slot.lifecycle.unmount();
 });
 
 it("starts mobile monitors as a compact row and expands the entire body on demand", () => {

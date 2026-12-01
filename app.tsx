@@ -1197,10 +1197,9 @@ const SMART_HINT: Record<SmartId, string> = {
   autopilot: "Continues without you: watching CI or a run, a usage-limit reset, will report back, or waiting on someone else",
   ready: "Nothing left for the agent, but work to land: a green PR to ship, or changes not committed or merged yet",
   done: "All work done: nothing pending, nothing left to commit or merge (archive it)",
-  parked: "Put aside by you with Park: in no other list until it runs again or you unpark it",
 };
 /** The chips, in the order shown; each takes its label, glyph and colour from its state, as every thread row does. */
-const SMART: Array<{ id: SmartId; label: string; glyph: GlyphName; tone: string; hint: string }> = (["needs", "running", "autopilot", "ready", "done", "parked"] as const).map((id) => ({
+const SMART: Array<{ id: SmartId; label: string; glyph: GlyphName; tone: string; hint: string }> = (["needs", "running", "autopilot", "ready", "done"] as const).map((id) => ({
   id,
   label: THREAD_STATE_LABEL[id],
   ...THREAD_STATE_STYLE[id],

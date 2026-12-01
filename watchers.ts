@@ -25,6 +25,7 @@ import type { Hub, HubView } from "./pr-hub.ts";
 import { RELEASE_WAIT } from "./release-wait.ts";
 import { parseRunRef, runOutcome } from "./runs.ts";
 import { orStop, stopOf } from "./service-stop.ts";
+import { outputSinceClear } from "./context-clear.ts";
 
 export const releaseWatchSchema = z.object({
   /** owner/name; defaults to the project's GitHub remote. */
@@ -541,22 +542,26 @@ export function createWatchers(
 
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => onIdle(thread, lastAssistantText));
   bb.events.on("thread.active", ({ thread }) => onActive(thread));
-  bb.events.on("thread.archived", async ({ thread }) => {
-    await update<Record<string, AutoContinue>>("autoContinue", {}, (all) => {
-      delete all[thread.id];
-    });
+  /**
+   * Drops everything that would message the thread on its own: the queued
+   * "continue", release waits, CI and run watches. On archive, and on a
+   * context clear, where a fresh agent could not act on them.
+   */
+  async function forgetThread(threadId: string) {
+    await cancelAutoContinue(threadId);
     // Release waiters are keyed thread@project; one thread can wait on several.
     await update<Record<string, ReleaseWaiter>>("releaseWaiters", {}, (all) => {
-      for (const key of Object.keys(all)) if (all[key]!.threadId === thread.id) delete all[key];
+      for (const key of Object.keys(all)) if (all[key]!.threadId === threadId) delete all[key];
     });
     await update<Record<string, CiWatch>>("ciWatches", {}, (all) => {
-      for (const key of Object.keys(all)) if (all[key]!.threadId === thread.id) delete all[key];
+      for (const key of Object.keys(all)) if (all[key]!.threadId === threadId) delete all[key];
     });
     await update<Record<string, RunWatch>>("runWatches", {}, (all) => {
-      for (const key of Object.keys(all)) if (all[key]!.threadId === thread.id) delete all[key];
+      for (const key of Object.keys(all)) if (all[key]!.threadId === threadId) delete all[key];
     });
     changed();
-  });
+  }
+  bb.events.on("thread.archived", ({ thread }) => forgetThread(thread.id));
 
   // Register threads that were already waiting before these rules existed. Bump
   // the version when RELEASE_WAIT or the config changes.
@@ -579,8 +584,7 @@ export function createWatchers(
         for (const thread of threads) {
           if (signal.aborted) return;
           if (thread.archivedAt !== null || thread.status !== "idle" || thread.parentThreadId !== null) continue;
-          const output = await bb.sdk.threads.output({ threadId: thread.id, signal }).catch(() => null);
-          const tail = (output?.output ?? "").slice(-1500);
+          const tail = ((await outputSinceClear(bb.sdk.threads, thread.id, signal)) ?? "").slice(-1500);
           if (RELEASE_WAIT.test(tail)) await registerReleaseWaiter(thread).catch((error) => bb.log.warn(`release backfill ${thread.id}: ${String(error)}`));
         }
         if (!signal.aborted) await kv.set("releaseBackfill", RELEASE_BACKFILL_VERSION);
@@ -664,5 +668,5 @@ export function createWatchers(
     changed();
   }
 
-  return { watchCi, watchRun, interest, registerReleaseWaiter, checkReleases, checkCi, status, autoContinueAt, cancelAutoContinue, wakeupsFor, cancelWakeup, RELEASE_WAIT };
+  return { watchCi, watchRun, interest, registerReleaseWaiter, checkReleases, checkCi, status, autoContinueAt, cancelAutoContinue, wakeupsFor, cancelWakeup, forgetThread, RELEASE_WAIT };
 }
