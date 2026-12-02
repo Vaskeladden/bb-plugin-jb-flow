@@ -56,3 +56,13 @@ export function indexThreadTree(nodes: readonly ThreadNode[]): Map<string, Threa
   nodes.forEach(visit);
   return result;
 }
+
+/** Is `candidate` the thread `threadId` itself or one of its descendants? Walks up from `candidate`; a loop stops it. */
+export function isSelfOrDescendant(candidate: string, threadId: string, parentOf: (id: string) => string | null | undefined): boolean {
+  const seen = new Set<string>();
+  for (let id: string | null | undefined = candidate; id && !seen.has(id); id = parentOf(id)) {
+    if (id === threadId) return true;
+    seen.add(id);
+  }
+  return false;
+}

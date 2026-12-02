@@ -35,6 +35,7 @@ import { createMachines, machinesSchema } from "./machines";
 import { createRepoCommands, devRunSchema, repoCommandSchema, repoScriptSchema } from "./repo-commands";
 import { formatWhen, parseWhen } from "./when";
 import { createWatchers, releaseWatchSchema } from "./watchers";
+import { createFamilyNotes } from "./family-notes";
 
 const SNOOZED_SECTION_NAME = "😴 Snoozed";
 const CHANGED = "jb-flow-changed";
@@ -160,6 +161,11 @@ export const rpcContract = defineRpcContract({
   thread_move: {
     input: z.object({ threadId: z.string(), sectionId: z.string().nullable(), via: z.string().max(40) }),
     output: z.object({ ok: z.boolean() }),
+  },
+  thread_reparent: {
+    // Drag a thread onto another thread (parent) or out of its family (null); sectionId also moves it.
+    input: z.object({ threadId: z.string(), parentThreadId: z.string().nullable(), sectionId: z.string().nullable().optional(), via: z.string().max(40) }),
+    output: z.object({ changed: z.boolean() }),
   },
   thread_clear: {
     // The monitor's Clear: bb wipes the agent's context, and jb-flow forgets what it kept about the old conversation.
@@ -445,6 +451,13 @@ export default async function plugin(bb: BbPluginApi) {
       description:
         "When Claude Code stops on a session limit, send \"continue\" 90 seconds after the limit resets. Each thread can switch it on or off in the thread monitor.",
       default: false,
+    },
+    familyNotes: {
+      type: "boolean",
+      label: "Tell threads when you change a thread's parent",
+      description:
+        "Dragging a thread onto another thread makes it a child; dragging it out detaches it. Both threads get a short note. A running thread gets it at once; an idle one is not woken and sees it when its next turn starts. Off changes the parent without telling them.",
+      default: true,
     },
     expandPlans: {
       type: "boolean",
@@ -927,6 +940,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     bb.log.info(`moved ${threadId} from ${from ?? "none"} to ${sectionId ?? "none"} via ${via}`);
   }
 
+  const family = createFamilyNotes(bb, { moveThread, enabled: async () => (await settings.get()).familyNotes });
+
   // --- section of a new thread ----------------------------------------------
 
   // bb creates a thread without a section unless its caller names one, so a
@@ -1126,6 +1141,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       await moveThread(threadId, sectionId, via);
       return { ok: true };
     },
+    thread_reparent: async ({ threadId, parentThreadId, sectionId, via }) =>
+      family.reparent({ threadId, parentThreadId, via, ...(sectionId === undefined ? {} : { sectionId }) }),
     thread_clear: async ({ threadId }) => {
       // bb refuses a thread that is not idle or failed; then this throws and nothing here changes.
       await bb.sdk.threads.clearContext({ threadId });

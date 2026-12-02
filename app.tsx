@@ -99,7 +99,7 @@ import { PALETTE_EVENT, Palette, usePaletteTrigger } from "./palette";
 import { CatchUpHomeEntry, CatchUpOverlay, CatchUpPage, useCatchUpBadge, useCatchUpTrigger } from "./catch-up";
 import { CATCH_UP_EVENT } from "./catch-up-model";
 import { dropKey, mergeOrder, needsFreeze, stepKey } from "./section-order";
-import { buildThreadTree, filterThreadTree, flattenThreadTree, indexThreadTree } from "./thread-tree";
+import { buildThreadTree, filterThreadTree, flattenThreadTree, indexThreadTree, isSelfOrDescendant } from "./thread-tree";
 import { ThreadBranch } from "./thread-branch";
 
 const DAY_MS = 86_400_000;
@@ -632,6 +632,10 @@ function ThreadRow({
   const sdk = useSdk();
   const split = useSidebarThreadSplit(thread.id);
   const drag = useContext(DragContext);
+  // Highlight this row while a dragged thread hovers its middle (it would become the parent).
+  const hovered = drag.dragging && drag.dragging.threadId !== thread.id && drag.dragging.hoverRow === thread.id ? drag.dragging.target : null;
+  const dropOnto = hovered?.kind === "parent" && !hovered.already;
+  const dropRefused = hovered?.kind === "refused";
   const moveRpc = useRpc<typeof rpcContract>();
   const moveTo = (sectionId: string | null) => {
     void moveRpc.call("thread_move", { threadId: thread.id, sectionId, via: "thread menu" });
@@ -707,6 +711,7 @@ function ThreadRow({
             drag.start(thread, event);
           }}
           data-jb-flow-row={thread.id}
+          {...{ [PARENT_ATTR]: thread.id }}
           data-thread-state={stateInfo?.state}
           title={stateInfo ? `${THREAD_STATE_LABEL[stateInfo.state]}: ${stateInfo.reason}` : undefined}
           data-sidebar-thread-shortcut-target=""
@@ -730,6 +735,8 @@ function ThreadRow({
             "jf-thread-row group flex h-7 items-center gap-2 rounded-md pl-6 pr-2 text-sm outline-none",
             "hover:bg-accent focus-visible:bg-accent focus-visible:ring-1 focus-visible:ring-ring",
             active && "bg-accent",
+            dropOnto && "bg-accent ring-1 ring-primary",
+            dropRefused && "ring-1 ring-destructive/60",
           )}
           style={{
             opacity: drag.dragging?.threadId === thread.id ? 0.4 : 1,
@@ -1110,15 +1117,47 @@ function ConfirmDialog({
 // and bb's split gesture takes over.
 
 const DROP_ATTR = "data-jb-drop-section";
+/** A thread row: dropping onto its middle makes the dragged thread its child. */
+const PARENT_ATTR = "data-jb-drop-parent";
 const ACTIVE_DROP = "__active";
 
-type DragState = { threadId: string; title: string; x: number; y: number; over: string | null };
+/**
+ * Where a drop lands. `parent`: onto another row, which becomes the parent.
+ * `section`: onto a section (between rows, its header, its empty space).
+ * `detach`: the dragged thread has a parent and leaves its family.
+ * `refused`: onto itself or one of its own descendants (a loop).
+ */
+type DropTarget =
+  | { kind: "parent"; threadId: string; title: string; already: boolean }
+  | { kind: "refused" }
+  /** `key`: the section's drop key (ACTIVE_DROP for the unsectioned lane); null is empty space, which moves nothing. */
+  | { kind: "section"; key: string | null; detach: boolean };
+
+type DragState = { threadId: string; title: string; x: number; y: number; over: string | null; target: DropTarget | null; hoverRow: string | null };
 const DragContext = createContext<{
   start: (thread: PluginSidebarThread, event: ReactPointerEvent<HTMLElement>) => void;
   dragging: DragState | null;
 }>({ start: () => undefined, dragging: null });
 
-function useThreadDrag(onDrop: (threadId: string, sectionId: string | null) => void) {
+/** Only the middle half of a row means "onto"; its top and bottom quarters count as between rows (a section move). */
+function overRowMiddle(row: Element, y: number): boolean {
+  const box = row.getBoundingClientRect();
+  if (box.height <= 0) return true;
+  return y >= box.top + box.height / 4 && y <= box.bottom - box.height / 4;
+}
+
+function dropLabel(target: DropTarget | null): string {
+  if (!target) return "";
+  if (target.kind === "refused") return "can't go under itself";
+  if (target.kind === "parent") return target.already ? `already a child of ${target.title}` : `→ make it a child of ${target.title}`;
+  if (target.detach) return target.key === null ? "→ drop to take it out of its family" : "→ drop to move and take it out of its family";
+  return "→ drop to move";
+}
+
+function useThreadDrag(
+  onDrop: (thread: PluginSidebarThread, target: DropTarget) => void,
+  lookup: () => ReadonlyMap<string, PluginSidebarThread>,
+) {
   const [dragging, setDragging] = useState<DragState | null>(null);
   const start = useCallback(
     (thread: PluginSidebarThread, event: ReactPointerEvent<HTMLElement>) => {
@@ -1128,7 +1167,25 @@ function useThreadDrag(onDrop: (threadId: string, sectionId: string | null) => v
       const nav = event.currentTarget.closest("nav");
       const origin = { x: event.clientX, y: event.clientY };
       let active = false;
-      let over: string | null = null;
+      let target: DropTarget | null = null;
+      let hoverRow: string | null = null;
+      const targetAt = (x: number, y: number): { target: DropTarget | null; row: string | null } => {
+        const element = document.elementFromPoint(x, y);
+        if (!element || (nav && !nav.contains(element))) return { target: null, row: null };
+        const byId = lookup();
+        const rowEl = element.closest(`[${PARENT_ATTR}]`);
+        const row = rowEl?.getAttribute(PARENT_ATTR) ?? null;
+        if (rowEl && row && overRowMiddle(rowEl, y)) {
+          if (row === thread.id) return { target: null, row: null };
+          if (isSelfOrDescendant(row, thread.id, (id) => byId.get(id)?.parentThreadId)) return { target: { kind: "refused" }, row };
+          return { target: { kind: "parent", threadId: row, title: byId.get(row)?.displayTitle ?? "that thread", already: thread.parentThreadId === row }, row };
+        }
+        const detach = Boolean(thread.parentThreadId);
+        const section = element.closest(`[${DROP_ATTR}]`)?.getAttribute(DROP_ATTR);
+        if (section != null) return { target: { kind: "section", key: section, detach }, row: null };
+        // Empty space in the sidebar takes a child out of its family and leaves its section alone.
+        return { target: detach ? { kind: "section", key: null, detach } : null, row: null };
+      };
       const move = (moveEvent: PointerEvent) => {
         if (!active) {
           if (Math.hypot(moveEvent.clientX - origin.x, moveEvent.clientY - origin.y) < 6) return;
@@ -1139,9 +1196,9 @@ function useThreadDrag(onDrop: (threadId: string, sectionId: string | null) => v
           finish(false); // left the sidebar: bb's drag-to-split owns this gesture
           return;
         }
-        const target = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY)?.closest(`[${DROP_ATTR}]`);
-        over = target?.getAttribute(DROP_ATTR) ?? null;
-        setDragging({ threadId: thread.id, title: thread.displayTitle, x: moveEvent.clientX, y: moveEvent.clientY, over });
+        ({ target, row: hoverRow } = targetAt(moveEvent.clientX, moveEvent.clientY));
+        const over = target?.kind === "section" ? target.key : null;
+        setDragging({ threadId: thread.id, title: thread.displayTitle, x: moveEvent.clientX, y: moveEvent.clientY, over, target, hoverRow });
       };
       const finish = (drop: boolean) => {
         window.removeEventListener("pointermove", move);
@@ -1152,7 +1209,7 @@ function useThreadDrag(onDrop: (threadId: string, sectionId: string | null) => v
         if (!active) return;
         // Swallow the click that follows the drag so the row doesn't navigate.
         window.addEventListener("click", (clickEvent) => clickEvent.stopPropagation(), { capture: true, once: true });
-        if (drop && over !== null) onDrop(thread.id, over === ACTIVE_DROP ? null : over);
+        if (drop && target !== null) onDrop(thread, target);
       };
       const up = () => finish(true);
       // The browser took the gesture (a scroll, a system gesture): end without dropping,
@@ -1166,7 +1223,7 @@ function useThreadDrag(onDrop: (threadId: string, sectionId: string | null) => v
       window.addEventListener("pointercancel", cancel);
       window.addEventListener("keydown", escape);
     },
-    [onDrop],
+    [onDrop, lookup],
   );
   return { start, dragging };
 }
@@ -1412,12 +1469,27 @@ function TriageThreadList({
   const actions = useSidebarThreadActions();
   const dropRpc = useRpc<typeof rpcContract>();
   const onDrop = useCallback(
-    (threadId: string, sectionId: string | null) => {
-      void dropRpc.call("thread_move", { threadId, sectionId, via: "drag" });
+    (thread: PluginSidebarThread, target: DropTarget) => {
+      const failed = (cause: unknown) => toast.error(errorText(cause));
+      if (target.kind === "refused") return;
+      if (target.kind === "parent") {
+        if (!target.already) void dropRpc.call("thread_reparent", { threadId: thread.id, parentThreadId: target.threadId, via: "drag" }).catch(failed);
+        return;
+      }
+      const sectionId = target.key === null ? undefined : target.key === ACTIVE_DROP ? null : target.key;
+      if (target.detach) {
+        void dropRpc.call("thread_reparent", { threadId: thread.id, parentThreadId: null, via: "drag", ...(sectionId === undefined ? {} : { sectionId }) }).catch(failed);
+      } else if (sectionId !== undefined) {
+        void dropRpc.call("thread_move", { threadId: thread.id, sectionId, via: "drag" });
+      }
     },
     [dropRpc],
   );
-  const drag = useThreadDrag(onDrop);
+  // The drag reads the latest list when it moves, so a family change mid-drag counts.
+  const threadsRef = useRef<ReadonlyMap<string, PluginSidebarThread>>(new Map());
+  threadsRef.current = useMemo(() => new Map(allThreads.map((thread) => [thread.id, thread])), [allThreads]);
+  const lookupThreads = useCallback(() => threadsRef.current, []);
+  const drag = useThreadDrag(onDrop, lookupThreads);
 
   // Lanes and your own sections share one order, so any section can sit anywhere.
   // It is one order for every view, changed only by the user: a view shows a
@@ -2005,7 +2077,7 @@ function TriageThreadList({
           style={{ left: drag.dragging.x + 12, top: drag.dragging.y + 8 }}
         >
           {drag.dragging.title}
-          <span className="ml-1 text-muted-foreground">{drag.dragging.over ? "→ drop to move" : ""}</span>
+          <span className="ml-1 text-muted-foreground">{dropLabel(drag.dragging.target)}</span>
         </div>
       ) : null}
     </nav>
