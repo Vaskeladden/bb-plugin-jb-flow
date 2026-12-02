@@ -1173,14 +1173,17 @@ function useThreadDrag(
         const element = document.elementFromPoint(x, y);
         if (!element || (nav && !nav.contains(element))) return { target: null, row: null };
         const byId = lookup();
-        const rowEl = element.closest(`[${PARENT_ATTR}]`);
+        // Its parent now, not when the drag began: another window may have changed it.
+        const parentNow = byId.get(thread.id)?.parentThreadId ?? thread.parentThreadId;
+        // The family's expand arrow sits beside the row, not in it: it counts as the row.
+        const rowEl = element.closest(`[${PARENT_ATTR}]`) ?? element.closest(".jf-thread-branch-heading")?.querySelector(`[${PARENT_ATTR}]`) ?? null;
         const row = rowEl?.getAttribute(PARENT_ATTR) ?? null;
         if (rowEl && row && overRowMiddle(rowEl, y)) {
           if (row === thread.id) return { target: null, row: null };
           if (isSelfOrDescendant(row, thread.id, (id) => byId.get(id)?.parentThreadId)) return { target: { kind: "refused" }, row };
-          return { target: { kind: "parent", threadId: row, title: byId.get(row)?.displayTitle ?? "that thread", already: thread.parentThreadId === row }, row };
+          return { target: { kind: "parent", threadId: row, title: byId.get(row)?.displayTitle ?? "that thread", already: parentNow === row }, row };
         }
-        const detach = Boolean(thread.parentThreadId);
+        const detach = Boolean(parentNow);
         const section = element.closest(`[${DROP_ATTR}]`)?.getAttribute(DROP_ATTR);
         if (section != null) return { target: { kind: "section", key: section, detach }, row: null };
         // Empty space in the sidebar takes a child out of its family and leaves its section alone.
@@ -1211,7 +1214,11 @@ function useThreadDrag(
         window.addEventListener("click", (clickEvent) => clickEvent.stopPropagation(), { capture: true, once: true });
         if (drop && target !== null) onDrop(thread, target);
       };
-      const up = () => finish(true);
+      const up = (upEvent: PointerEvent) => {
+        // The list may have scrolled under a still pointer since the last move: drop where it is now.
+        if (active) ({ target } = targetAt(upEvent.clientX, upEvent.clientY));
+        finish(true);
+      };
       // The browser took the gesture (a scroll, a system gesture): end without dropping,
       // so a half-started drag can't finish on the next tap somewhere else.
       const cancel = () => finish(false);

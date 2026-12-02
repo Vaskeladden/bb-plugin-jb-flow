@@ -454,9 +454,9 @@ export default async function plugin(bb: BbPluginApi) {
     },
     familyNotes: {
       type: "boolean",
-      label: "Tell threads when you change a thread's parent",
+      label: "Tell a thread when you change its parent",
       description:
-        "Dragging a thread onto another thread makes it a child; dragging it out detaches it. Both threads get a short note. A running thread gets it at once; an idle one is not woken and sees it when its next turn starts. Off changes the parent without telling them.",
+        "Dragging a thread onto another thread makes it a child; dragging it out detaches it. bb tells the parents itself; this tells the child who it reports to now. A running child gets the note at once; an idle one is not woken and gets it when its next turn starts. Off changes the parent without telling the child.",
       default: true,
     },
     expandPlans: {
@@ -935,12 +935,15 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
   async function moveThread(threadId: string, sectionId: string | null, via: string) {
     const from = await bb.sdk.threads.get({ threadId }).then((thread) => thread.sectionId, () => null);
     await bb.sdk.threads.update({ threadId, sectionId });
+    await logMove(threadId, from, sectionId, via);
+  }
+  async function logMove(threadId: string, from: string | null, to: string | null, via: string) {
     const log = (await bb.storage.kv.get<Move[]>("moveLog")) ?? [];
-    await bb.storage.kv.set("moveLog", [...log, { at: Date.now(), threadId, from, to: sectionId, via }].slice(-300));
-    bb.log.info(`moved ${threadId} from ${from ?? "none"} to ${sectionId ?? "none"} via ${via}`);
+    await bb.storage.kv.set("moveLog", [...log, { at: Date.now(), threadId, from, to, via }].slice(-300));
+    bb.log.info(`moved ${threadId} from ${from ?? "none"} to ${to ?? "none"} via ${via}`);
   }
 
-  const family = createFamilyNotes(bb, { moveThread, enabled: async () => (await settings.get()).familyNotes });
+  const family = createFamilyNotes(bb, { logMove, enabled: async () => (await settings.get()).familyNotes });
 
   // --- section of a new thread ----------------------------------------------
 

@@ -117,3 +117,9 @@ it("dropping a child back on its own parent changes nothing", async () => {
   await act(async () => { window.dispatchEvent(new MouseEvent("pointerup", { clientX: 40, clientY: 14 })); });
   expect(calls.reparent).not.toHaveBeenCalled();
 });
+
+it("the family's expand arrow counts as its row", async () => {
+  const { calls } = await sidebar();
+  await drag("other", document.querySelector<HTMLElement>('[data-jb-flow-branch="parent"] .jf-thread-disclosure')!);
+  await waitFor(() => expect(calls.reparent).toHaveBeenCalledWith({ threadId: "other", parentThreadId: "parent", via: "drag" }));
+});
