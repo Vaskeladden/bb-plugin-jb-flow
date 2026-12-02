@@ -123,3 +123,10 @@ it("the family's expand arrow counts as its row", async () => {
   await drag("other", document.querySelector<HTMLElement>('[data-jb-flow-branch="parent"] .jf-thread-disclosure')!);
   await waitFor(() => expect(calls.reparent).toHaveBeenCalledWith({ threadId: "other", parentThreadId: "parent", via: "drag" }));
 });
+
+it("a filter chip or other button is not empty space: a child dropped there stays", async () => {
+  const { calls } = await sidebar();
+  await drag("child", document.querySelector<HTMLElement>("nav .jf-filter-chip")!);
+  expect(calls.reparent).not.toHaveBeenCalled();
+  expect(calls.move).not.toHaveBeenCalled();
+});

@@ -82,9 +82,15 @@ export function createFamilyNotes(
   async function deliver(threadId: string): Promise<void> {
     const note = (await read())[threadId];
     if (!note) return;
-    const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
-    if (!thread || (thread.parentThreadId ?? null) !== note.parentId) {
-      // Gone, or its parent changed since: the note is no longer true.
+    if (!(await deps.enabled())) {
+      await write(threadId, null);
+      return;
+    }
+    // A failed lookup keeps the note for the next turn; archiving drops it.
+    const thread = await bb.sdk.threads.get({ threadId }).catch(() => undefined);
+    if (thread === undefined) return;
+    if ((thread.parentThreadId ?? null) !== note.parentId) {
+      // Its parent changed since: the note is no longer true.
       await write(threadId, null);
       return;
     }
@@ -93,7 +99,9 @@ export function createFamilyNotes(
       const sent = await bb.sdk.threads.send({ threadId, mode: "steer", input: [{ type: "text", text: note.text, mentions: [] }] });
       if (sent.delivery === "queued") {
         // bb could not join the turn now; a queued row would start a turn of its own later.
-        await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: sent.queuedMessage.id }).catch(() => undefined);
+        const removed = await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: sent.queuedMessage.id }).then(() => true, () => false);
+        // Not taken back: bb delivers that copy, so don't send it a second time.
+        if (!removed) await write(threadId, null);
         return;
       }
       await write(threadId, null);

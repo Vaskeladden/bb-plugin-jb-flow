@@ -1174,7 +1174,8 @@ function useThreadDrag(
         if (!element || (nav && !nav.contains(element))) return { target: null, row: null };
         const byId = lookup();
         // Its parent now, not when the drag began: another window may have changed it.
-        const parentNow = byId.get(thread.id)?.parentThreadId ?? thread.parentThreadId;
+        const latest = byId.get(thread.id);
+        const parentNow = latest ? latest.parentThreadId : thread.parentThreadId;
         // The family's expand arrow sits beside the row, not in it: it counts as the row.
         const rowEl = element.closest(`[${PARENT_ATTR}]`) ?? element.closest(".jf-thread-branch-heading")?.querySelector(`[${PARENT_ATTR}]`) ?? null;
         const row = rowEl?.getAttribute(PARENT_ATTR) ?? null;
@@ -1187,9 +1188,14 @@ function useThreadDrag(
         const section = element.closest(`[${DROP_ATTR}]`)?.getAttribute(DROP_ATTR);
         if (section != null) return { target: { kind: "section", key: section, detach }, row: null };
         // Empty space in the sidebar takes a child out of its family and leaves its section alone.
+        // A button, link or field (a filter chip, a tag) is not empty space.
+        if (element.closest("button, a, input, select, textarea, [role=button]")) return { target: null, row: null };
         return { target: detach ? { kind: "section", key: null, detach } : null, row: null };
       };
+      const pointerId = event.pointerId;
       const move = (moveEvent: PointerEvent) => {
+        // Another finger or pen on the screen is not this drag.
+        if (pointerId !== undefined && moveEvent.pointerId !== undefined && moveEvent.pointerId !== pointerId) return;
         if (!active) {
           if (Math.hypot(moveEvent.clientX - origin.x, moveEvent.clientY - origin.y) < 6) return;
           active = true;
@@ -1215,6 +1221,7 @@ function useThreadDrag(
         if (drop && target !== null) onDrop(thread, target);
       };
       const up = (upEvent: PointerEvent) => {
+        if (pointerId !== undefined && upEvent.pointerId !== undefined && upEvent.pointerId !== pointerId) return;
         // The list may have scrolled under a still pointer since the last move: drop where it is now.
         if (active) ({ target } = targetAt(upEvent.clientX, upEvent.clientY));
         finish(true);
