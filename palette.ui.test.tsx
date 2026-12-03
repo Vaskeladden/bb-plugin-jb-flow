@@ -282,7 +282,11 @@ describe("palette results", () => {
     fireEvent.change(input, { target: { value: "@ops" } });
     await waitFor(() => expect(options(slot)[0]).toContain("Switch to Ops"));
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(sessionStorage.getItem("jb-flow-workspace")).toBe("ops"));
+    // Saved on the server, so every window opens Ops.
+    await waitFor(() =>
+      expect(slot.inspection.rpcCalls).toContainEqual(expect.objectContaining({ method: "workspace_select", input: { id: "ops" } })),
+    );
+    expect(localStorage.getItem("jb-flow-workspace")).toBe("ops");
     // No thread remembered there yet: a new thread in its first project.
     expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({ method: "toCompose", options: { projectId: "p2" } });
   });

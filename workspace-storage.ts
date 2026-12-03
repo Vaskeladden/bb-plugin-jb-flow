@@ -4,8 +4,17 @@ import {
   initialWorkspaces,
   workspaceSchema,
   type Workspace,
-  type WorkspaceState,
+  type WorkspaceSnapshot,
 } from "./workspaces";
+
+const SELECTED = "workspace-selected";
+const UNASSIGNED = "unassigned";
+
+/** A stored pick whose workspace is gone reads as All. */
+function openWorkspace(id: string | null | undefined, workspaces: readonly Workspace[]): string | null {
+  if (!id) return null;
+  return id === UNASSIGNED || workspaces.some((workspace) => workspace.id === id) ? id : null;
+}
 
 export function createWorkspaceStorage(bb: BbPluginApi, changed: () => void) {
   const kv = bb.storage.kv;
@@ -22,7 +31,7 @@ export function createWorkspaceStorage(bb: BbPluginApi, changed: () => void) {
     await kv.set("workspaces", workspaces);
     return workspaces;
   }
-  async function read(): Promise<WorkspaceState> {
+  async function read(): Promise<WorkspaceSnapshot> {
     const workspaces = await exclusive(list);
     const keys = await kv.list("workspace-thread:");
     const entries = await Promise.all(
@@ -34,7 +43,21 @@ export function createWorkspaceStorage(bb: BbPluginApi, changed: () => void) {
           ] as const,
       ),
     );
-    return { workspaces, threadWorkspaces: Object.fromEntries(entries) };
+    return {
+      workspaces,
+      threadWorkspaces: Object.fromEntries(entries),
+      selected: openWorkspace(await kv.get<string | null>(SELECTED), workspaces),
+    };
+  }
+  /** The open workspace for every window: null is All, "unassigned" is No workspace. */
+  async function select(id: string | null): Promise<void> {
+    await exclusive(async () => {
+      if (id !== null && id !== UNASSIGNED && !(await list()).some((workspace) => workspace.id === id))
+        throw new Error("Workspace no longer exists.");
+      if (id === null) await kv.delete(SELECTED);
+      else await kv.set(SELECTED, id);
+    });
+    changed();
   }
   function save(input: Omit<Workspace, "id"> & { id: string | null }): Promise<Workspace> {
     return exclusive(async () => {
@@ -98,11 +121,12 @@ export function createWorkspaceStorage(bb: BbPluginApi, changed: () => void) {
       for (const key of await kv.list("workspace-thread:")) {
         if ((await kv.get(key)) === id) await kv.set(key, null);
       }
+      if ((await kv.get<string | null>(SELECTED)) === id) await kv.delete(SELECTED);
     });
     changed();
   }
   bb.events.on("thread.deleted", async ({ thread }) => {
     await kv.delete(`workspace-thread:${thread.id}`);
   });
-  return { read, save, assign, remove };
+  return { read, save, assign, remove, select };
 }

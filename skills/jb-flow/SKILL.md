@@ -12,7 +12,8 @@ selected under Settings → Appearance → Sidebar navigation. Workspaces group
 projects, sections and tool navigation; they do not isolate credentials,
 permissions or background plugin execution.
 
-- `bb jb-flow workspaces`: JSON configuration and explicit thread assignments.
+- `bb jb-flow workspaces`: JSON configuration, explicit thread assignments and `selected`, the workspace open in every window (null is All).
+- `bb jb-flow workspaces select <workspace-id|all|unassigned>`: open a workspace in every bb window and browser tab.
 - `bb jb-flow workspaces assign <thread-id> <workspace-id|unassigned|auto>`.
 - `bb jb-flow workspaces save '<json>'`: `{ id, name, projectIds, sectionIds, pluginIds, sectionOrder }`. Use `id: null` to create and an existing ID to edit. Selecting a project or section transfers its grouping to this workspace. Tools may be shared between workspaces; tools assigned nowhere appear everywhere.
 - `bb jb-flow workspaces remove <workspace-id>`: remove grouping only, keeping threads, projects and sections; explicit assignments become unassigned.

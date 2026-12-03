@@ -4,7 +4,7 @@ import { automationCreator, sectionForNewThread, type AutomationOrigin } from ".
 import { createWorkspaceStorage } from "./workspace-storage";
 import { lastReply } from "./turn-reply";
 import { beforeClear, latestClear, outputSinceClear } from "./context-clear";
-import { workspaceSchema, workspaceStateSchema } from "./workspaces";
+import { workspaceSchema, workspaceSnapshotSchema } from "./workspaces";
 import { createThreadStatus, threadStatusSchema } from "./thread-status";
 import { copyAnswerPrefix, createStatusCopies } from "./status-copies";
 import { countSince } from "./catch-up-model";
@@ -140,7 +140,8 @@ const stateSchema = z.object({
 export type FlowState = z.infer<typeof stateSchema>;
 
 export const rpcContract = defineRpcContract({
-  workspaces_get: { input: z.null(), output: workspaceStateSchema },
+  workspaces_get: { input: z.null(), output: workspaceSnapshotSchema },
+  workspace_select: { input: z.object({ id: z.string().min(1).max(64).nullable() }), output: z.object({ ok: z.boolean() }) },
   workspace_save: { input: workspaceSchema.extend({ id: z.string().nullable() }), output: workspaceSchema },
   workspace_remove: { input: z.object({ id: z.string() }), output: z.object({ ok: z.boolean() }) },
   workspace_assign: { input: z.object({ threadId: z.string(), workspaceId: z.string().nullable(), automatic: z.boolean() }), output: z.object({ ok: z.boolean() }) },
@@ -1125,6 +1126,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     workspaces_get: () => workspaces.read(),
     workspace_save: (input) => workspaces.save(input),
     workspace_remove: async ({ id }) => { await workspaces.remove(id); return { ok: true }; },
+    workspace_select: async ({ id }) => { await workspaces.select(id); return { ok: true }; },
     workspace_assign: async ({ threadId, workspaceId, automatic }) => { await workspaces.assign(threadId, workspaceId, automatic); return { ok: true }; },
     // Concurrent callers (every open window refetches on the same publish) share one build.
     state_get: () => (stateBuild ??= buildState().finally(() => (stateBuild = null))),
@@ -1653,7 +1655,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     name: "jb-flow",
     summary: "Snooze threads and review the stale-thread digest",
     commands: [
-      { name: "workspaces", summary: "List workspaces or save/remove/assign using JSON", usage: 'bb jb-flow workspaces [save <json>|remove <id>|assign <thread-id> <workspace-id|unassigned|auto>]' },
+      { name: "workspaces", summary: "List workspaces, open one in every window, or save/remove/assign using JSON", usage: 'bb jb-flow workspaces [select <workspace-id|all|unassigned>|save <json>|remove <id>|assign <thread-id> <workspace-id|unassigned|auto>]' },
       {
         name: "snooze",
         summary: "Snooze a thread until a time",
@@ -1716,7 +1718,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
             }
             if (args[0] === "remove" && args[1]) await workspaces.remove(args[1]);
             else if (args[0] === "assign" && args[1] && args[2]) await workspaces.assign(args[1], ["auto", "unassigned"].includes(args[2]) ? null : args[2], args[2] === "auto");
-            else if (args.length > 0) throw new Error("Use workspaces [save <json>|remove <id>|assign <thread-id> <workspace-id|unassigned|auto>]");
+            else if (args[0] === "select" && args[1]) await workspaces.select(args[1] === "all" ? null : args[1]);
+            else if (args.length > 0) throw new Error("Use workspaces [select <workspace-id|all|unassigned>|save <json>|remove <id>|assign <thread-id> <workspace-id|unassigned|auto>]");
             return { exitCode: 0, stdout: JSON.stringify(await workspaces.read()) };
           }
           case "snooze": {
