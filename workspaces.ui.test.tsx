@@ -71,6 +71,7 @@ afterEach(() => {
   cleanup();
   selectWorkspace(null);
   sessionStorage.clear();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -203,7 +204,7 @@ it("settings report save failures and preserve the edited values for retry", asy
   slot.lifecycle.unmount();
 });
 
-it("reveals the owning workspace when a deep link opens a thread from another workspace", async () => {
+it("a window that loads on a thread from another workspace keeps the workspace picked for all of bb", async () => {
   selectWorkspace("globex");
   const app = await loadPluginApp(() => import("./app"));
   const slot = renderSlot(
@@ -212,7 +213,7 @@ it("reveals the owning workspace when a deep link opens a thread from another wo
     {
       context: { threadId: "ht", projectId: "h" },
       settings: { workspaces: true },
-      rpc: { workspaces_get: () => state },
+      rpc: { workspaces_get: () => ({ ...state, selected: "globex" }) },
       sidebarThreads: {
         status: "ready",
         projects,
@@ -222,9 +223,12 @@ it("reveals the owning workspace when a deep link opens a thread from another wo
     },
   );
   await waitFor(() =>
-    expect(sessionStorage.getItem("jb-flow-workspace")).toBe("acme"),
+    expect(localStorage.getItem("jb-flow-workspace-last:acme")).toBe("ht"),
   );
-  expect(sessionStorage.getItem("jb-flow-workspace-last:acme")).toBe("ht");
+  expect(localStorage.getItem("jb-flow-workspace")).toBe("globex");
+  expect(slot.inspection.rpcCalls).not.toContainEqual(
+    expect.objectContaining({ method: "workspace_select", input: { id: "acme" } }),
+  );
   slot.lifecycle.unmount();
 });
 

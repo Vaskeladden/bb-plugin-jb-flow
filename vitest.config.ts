@@ -27,6 +27,7 @@ export default defineConfig({
       "thread-drag.ui.test.tsx",
       "stop-agent.ui.test.tsx",
       "progress-fence.ui.test.tsx",
+      "workspace-selection.ui.test.tsx",
     ],
   },
 });

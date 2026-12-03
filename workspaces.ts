@@ -13,6 +13,11 @@ export const workspaceStateSchema = z.object({
   workspaces: z.array(workspaceSchema).max(30),
   threadWorkspaces: z.record(z.string(), z.string().nullable()),
 });
+/** What workspaces_get returns: the state plus the workspace open in every window. */
+export const workspaceSnapshotSchema = workspaceStateSchema.extend({
+  selected: z.string().min(1).max(64).nullable(),
+});
+export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>;
 export type Workspace = z.infer<typeof workspaceSchema>;
 export type WorkspaceState = z.infer<typeof workspaceStateSchema>;
 export const EMPTY_WORKSPACES: WorkspaceState = { workspaces: [], threadWorkspaces: {} };
@@ -60,6 +65,36 @@ export function inWorkspace(
     selected === null ||
     workspaceForThread(thread, state, threads) === (selected === "unassigned" ? null : selected)
   );
+}
+
+/**
+ * What the open workspace does when the window shows a thread: "same" when
+ * nothing changed since last time, "keep" to stay, or the workspace to open.
+ * Opening a thread from another workspace follows it there; the thread a
+ * window shows as it loads, or a thread that changes workspace while open,
+ * does not, so a reload, a restart or a second window
+ * keeps the workspace picked for all of bb.
+ */
+export function workspaceToFollow({
+  openedWith,
+  previous,
+  threadId,
+  owner,
+  inSelected,
+}: {
+  openedWith: string | null;
+  previous: { id: string; owner: string | null } | null;
+  threadId: string;
+  owner: string | null;
+  inSelected: boolean;
+}): "same" | "keep" | { open: string } {
+  if (previous?.id === threadId && previous.owner === owner) return "same";
+  if (inSelected) return "keep";
+  if (previous === null && threadId === openedWith) return "keep";
+  // The same thread changing workspace (an assignment, perhaps made from
+  // another window) is not navigation and must not move everyone.
+  if (previous?.id === threadId) return "keep";
+  return { open: owner ?? "unassigned" };
 }
 
 export function pluginInWorkspace(

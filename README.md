@@ -17,10 +17,12 @@ if another navigation provider is pinned. A new install has no workspaces yet: t
 opens a form to name it and pick its projects. After that your workspaces, plus **All** and
 **No workspace**, appear as tabs (**+** adds another, the gear manages them) across the top of the BB window and filter its threads, sections,
 Studio and home-page follow-ups. Tab badges show the total number of top-level threads; a small dot marks attention.
-Hover a tab for both counts. Switching restores
-the last thread for that workspace in this browser tab; a new-thread button
+Hover a tab for both counts. The open workspace is one choice for all of BB: it is saved by the plugin, so every
+window and browser tab shows the same one, a switch in one reaches the others, and it stays through reloads and
+restarts until you pick another or delete it. Switching restores
+the last thread for that workspace on this device; a new-thread button
 uses its first available project. Opening a thread from another workspace
-reveals its workspace automatically. Switching does not stop agents.
+reveals its workspace automatically; the thread a window loads with does not change it. Switching does not stop agents.
 
 A new install starts with no workspaces of its own. Use the **Manage workspaces** settings icon beside the tabs
 or Settings → JB Flow → Workspaces to create or rename workspaces, choose
@@ -36,9 +38,9 @@ the sidebar context menu or BB's thread menu to override this, choose
 **No workspace**, or restore **Automatic**. Removing a workspace keeps its
 threads, projects and native sections. Explicit assignments to the removed
 workspace move to No workspace. Section order is saved per workspace; workflow
-lanes remain available with that workspace's threads. Workspace configuration
-and thread assignments sync between clients. The active tab and remembered
-threads belong to this browser session.
+lanes remain available with that workspace's threads. Workspace configuration,
+thread assignments and the open workspace sync between clients. The last thread
+opened in each workspace is remembered per device.
 
 On macOS the tabs sit beside the native window and navigation controls, with
 the thread title and header in a separate row directly below. Browser and mobile
@@ -52,6 +54,7 @@ The same operations are available over RPC (`workspaces_get`, `workspace_save`,
 
 ```sh
 bb jb-flow workspaces
+bb jb-flow workspaces select <workspace-id|all|unassigned>
 bb jb-flow workspaces assign <thread-id> <workspace-id>
 bb jb-flow workspaces assign <thread-id> auto
 bb jb-flow workspaces assign <thread-id> unassigned

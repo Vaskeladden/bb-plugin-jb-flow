@@ -7,6 +7,7 @@ import {
   inWorkspace,
   pluginInWorkspace,
   workspaceForThread,
+  workspaceToFollow,
   type WorkspaceState,
 } from "./workspaces";
 
@@ -117,4 +118,60 @@ it("persists defaults and overrides through reload, serializes concurrent edits,
   expect(reloaded.harness.inspection.sdk.callsTo("threads.update")).toHaveLength(0);
   expect(reloaded.harness.inspection.sdk.callsTo("threads.delete")).toHaveLength(0);
   await reloaded.harness.lifecycle.dispose();
+});
+
+describe("the open workspace", () => {
+  it("is stored once on the server, survives a reload of the plugin, and is forgotten only when its workspace is deleted", async () => {
+    const { bb } = createFakePluginHost({
+      sdk: { projects: { list: async () => projects } },
+    });
+    let changes = 0;
+    let store = createWorkspaceStorage(bb, () => (changes += 1));
+    await bb.storage.kv.set("workspaces", initial.workspaces);
+    expect((await store.read()).selected).toBeNull();
+    await store.select("acme");
+    expect(changes).toBe(1);
+    // A plugin reload builds a new storage over the same kv.
+    store = createWorkspaceStorage(bb, () => (changes += 1));
+    expect((await store.read()).selected).toBe("acme");
+    await store.select("unassigned");
+    expect((await store.read()).selected).toBe("unassigned");
+    await expect(store.select("gone")).rejects.toThrow("no longer exists");
+    expect((await store.read()).selected).toBe("unassigned");
+    await store.select("acme");
+    // Editing or removing another workspace keeps the pick.
+    await store.remove("globex");
+    expect((await store.read()).selected).toBe("acme");
+    await store.remove("acme");
+    expect((await store.read()).selected).toBeNull();
+    await store.select(null);
+    expect((await store.read()).selected).toBeNull();
+  });
+
+  it("follows a thread opened from another workspace, but not the one a window loads with", () => {
+    const base = { owner: "globex", inSelected: false };
+    // A reload, restart or new window that lands on a Globex thread keeps Acme.
+    expect(workspaceToFollow({ ...base, openedWith: "g1", previous: null, threadId: "g1" })).toBe("keep");
+    // Opening that thread from inside the window follows it.
+    expect(
+      workspaceToFollow({ ...base, openedWith: "a1", previous: { id: "a1", owner: "acme" }, threadId: "g1" }),
+    ).toEqual({ open: "globex" });
+    expect(workspaceToFollow({ ...base, openedWith: null, previous: null, threadId: "g1" })).toEqual({
+      open: "globex",
+    });
+    expect(
+      workspaceToFollow({ ...base, owner: null, openedWith: "a1", previous: { id: "a1", owner: "acme" }, threadId: "u1" }),
+    ).toEqual({ open: "unassigned" });
+    // Threads inside the open workspace never change it.
+    expect(
+      workspaceToFollow({ owner: "acme", inSelected: true, openedWith: "a1", previous: { id: "a1", owner: "acme" }, threadId: "a2" }),
+    ).toBe("keep");
+    expect(
+      workspaceToFollow({ ...base, openedWith: "a1", previous: { id: "g1", owner: "globex" }, threadId: "g1" }),
+    ).toBe("same");
+    // The open thread moved to Globex (perhaps from another window): not navigation.
+    expect(
+      workspaceToFollow({ ...base, openedWith: "a1", previous: { id: "a1", owner: "acme" }, threadId: "a1" }),
+    ).toBe("keep");
+  });
 });

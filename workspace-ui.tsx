@@ -16,6 +16,7 @@ import {
   inWorkspace,
   pluginInWorkspace,
   workspaceForThread,
+  workspaceToFollow,
   type Workspace,
 } from "./workspaces";
 import {
@@ -134,10 +135,8 @@ function WorkspaceTopBarInner() {
   const active = state.workspaces.find(
     (workspace) => workspace.id === selected,
   );
-  useEffect(() => {
-    if (ready && selected && selected !== "unassigned" && !active)
-      selectWorkspace(null);
-  }, [ready, selected, active]);
+  // No reset to All here: the server forgets the pick when its workspace is
+  // deleted, and a list that is briefly empty or stale must not erase it.
   const choose = (id: string | null) =>
     switchWorkspace(id, { state, threads, projects, currentThreadId: context.threadId, navigate });
   const summary = (id: string | null) => {
@@ -162,8 +161,10 @@ function WorkspaceTopBarInner() {
   };
   // Until the first workspace exists, All and No workspace would show the same
   // threads; the bar shows only the way to create one.
+  // Tabs appear once the server has said which workspace is open, so a new
+  // window never paints All first and then jumps.
   const tabs =
-    ready && state.workspaces.length === 0
+    !ready || state.workspaces.length === 0
       ? []
       : [
           ...state.workspaces.map((workspace) => ({
@@ -370,16 +371,26 @@ export function WorkspaceRouteBridge() {
   const { threadId } = useBbContext();
   const { threads } = useSidebarThreads();
   const previous = useRef<{ id: string; owner: string | null } | null>(null);
+  // The thread this window showed once the workspaces had loaded: a reload or
+  // a restart lands there, which is not someone opening it.
+  const openedWith = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (!ready || !threadId) return;
+    if (!ready) return;
+    if (openedWith.current === undefined) openedWith.current = threadId;
+    if (!threadId) return;
     const thread = threads.find((thread) => thread.id === threadId);
     if (!thread) return;
     const owner = workspaceForThread(thread, state, threads);
-    if (previous.current?.id === threadId && previous.current.owner === owner)
-      return;
+    const follow = workspaceToFollow({
+      openedWith: openedWith.current ?? null,
+      previous: previous.current,
+      threadId,
+      owner,
+      inSelected: inWorkspace(thread, selected, state, threads),
+    });
+    if (follow === "same") return;
     previous.current = { id: threadId, owner };
-    if (!inWorkspace(thread, selected, state, threads))
-      selectWorkspace(owner ?? "unassigned");
+    if (follow !== "keep") selectWorkspace(follow.open);
     rememberWorkspaceThread(owner, threadId);
     rememberWorkspaceThread(null, threadId);
   }, [ready, threadId, threads, state, selected]);
