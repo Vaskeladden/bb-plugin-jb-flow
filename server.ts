@@ -8,7 +8,7 @@ import { workspaceSchema, workspaceSnapshotSchema } from "./workspaces";
 import { createThreadStatus, threadStatusSchema } from "./thread-status";
 import { copyAnswerPrefix, createStatusCopies } from "./status-copies";
 import { countSince } from "./catch-up-model";
-import { handBackInstructions, revisePrompt, statusRequest, THREAD_REPLY_MAX, ultrastatusRequest, type ChildThread } from "./status-prompt";
+import { donkeyPrompt, handBackInstructions, revisePrompt, statusRequest, THREAD_REPLY_MAX, ultrastatusRequest, type BoardMode, type ChildThread } from "./status-prompt";
 // jb-flow: snooze threads until a date, a daily stale-thread digest, and the
 // state behind the Triage thread list in app.tsx.
 //
@@ -40,6 +40,9 @@ import { createFamilyNotes } from "./family-notes";
 const SNOOZED_SECTION_NAME = "😴 Snoozed";
 const CHANGED = "jb-flow-changed";
 const DAY_MS = 86_400_000;
+// The preset buttons in a thread's activity card, by the name `bb jb-flow preset` and its skills use.
+const PRESETS = ["status", "ultrastatus", "donkey", "revise"] as const;
+type Preset = (typeof PRESETS)[number];
 
 const snoozeSchema = z.object({
   until: z.number(),
@@ -1061,6 +1064,30 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     }
   }
 
+  /**
+   * The text a preset button sends into a thread, with the user's prompt settings,
+   * the thread's child threads, its latest context clear and its status board
+   * filled in. The buttons and `bb jb-flow preset` (the /status, /ultrastatus,
+   * /donkey and /revise skills) both read it here, so they never drift apart.
+   * `board` is where an Ultrastatus goes on the status board; the chat's button asks for "update".
+   */
+  async function presetRequest(threadId: string, preset: Preset, board: BoardMode | null = null): Promise<{ text: string; children: number }> {
+    const values = await settings.get();
+    if (preset === "donkey") return { text: donkeyPrompt(values.donkeyPrompt), children: 0 };
+    if (preset === "revise") {
+      const thread = await bb.sdk.threads.get({ threadId });
+      return { text: revisePrompt(values.revisePrompt, thread.providerId ?? null), children: 0 };
+    }
+    const [children, clear, current] = await Promise.all([childThreads(threadId), latestClear(bb.sdk.threads, threadId), statusBoard(threadId)]);
+    // A board from before the thread's latest context clear is the old job's: Ultrastatus starts a new one, Status leaves it alone.
+    const oldBoard = current !== null && current.at !== null && beforeClear(current.at, clear);
+    const text =
+      preset === "ultrastatus"
+        ? ultrastatusRequest(values.ultrastatusPrompt, threadId, children, Date.now(), board === "update" && oldBoard ? "new" : board, clear)
+        : statusRequest(values.statusPrompt, threadId, children, Date.now(), current === null || oldBoard ? null : current.title, clear);
+    return { text, children: children.length };
+  }
+
   async function childThreads(parentId: string): Promise<ChildThread[]> {
     const byParent = new Map<string, Thread[]>();
     for (const thread of await listAllActiveThreads()) {
@@ -1268,27 +1295,15 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       return { ok: true };
     },
     thread_revise_request: async ({ threadId }) => {
-      const [thread, values] = await Promise.all([bb.sdk.threads.get({ threadId }), settings.get()]);
-      const text = revisePrompt(values.revisePrompt, thread.providerId ?? null);
+      const { text } = await presetRequest(threadId, "revise");
       await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
       return { ok: true };
     },
     thread_status_request: async ({ threadId, kind, board, inChat }) => {
-      const [children, values, clear, current] = await Promise.all([
-        childThreads(threadId),
-        settings.get(),
-        latestClear(bb.sdk.threads, threadId),
-        statusBoard(threadId),
-      ]);
-      // A board from before the thread's latest context clear is the old job's: Ultrastatus starts a new one, Status leaves it alone.
-      const oldBoard = current !== null && current.at !== null && beforeClear(current.at, clear);
-      const text =
-        kind === "ultra"
-          ? ultrastatusRequest(values.ultrastatusPrompt, threadId, children, Date.now(), board === "update" && oldBoard ? "new" : (board ?? null), clear)
-          : statusRequest(values.statusPrompt, threadId, children, Date.now(), current === null || oldBoard ? null : current.title, clear);
-      if (inChat !== true && (await statusCopies.start(threadId, text, kind))) return { ok: true, children: children.length, inCopy: true };
+      const { text, children } = await presetRequest(threadId, kind === "ultra" ? "ultrastatus" : "status", board ?? null);
+      if (inChat !== true && (await statusCopies.start(threadId, text, kind))) return { ok: true, children, inCopy: true };
       await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
-      return { ok: true, children: children.length, inCopy: false };
+      return { ok: true, children, inCopy: false };
     },
     your_move: () => yourMove(),
     unreleased: ({ projectId, refresh }) => unreleased(projectId, refresh),
@@ -1551,6 +1566,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     "  bb jb-flow focused [--json]                          The thread focused in BB",
     "  bb jb-flow stop [<thread-id>|--focused]",
     "  bb jb-flow tell <text…> [--thread <id>]              Send a message (default: focused thread)",
+    "  bb jb-flow preset <status|ultrastatus|donkey|revise> [--self|<thread-id>]  Print what that button would send",
     "  bb jb-flow needs-me [--json]                         Threads waiting on you",
     "  bb jb-flow states [--json]                           Every thread's state and why, with counts",
     "  bb jb-flow next                                      Open the next thread that needs you",
@@ -1677,6 +1693,11 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       { name: "decisions", summary: "Numbered options the focused thread is waiting on", usage: "bb jb-flow decisions [<thread-id>] [--json]" },
       { name: "stop", summary: "Stop a thread's run (default: focused)", usage: "bb jb-flow stop [<thread-id>|--focused]" },
       { name: "tell", summary: "Send a message to a thread (default: focused)", usage: "bb jb-flow tell <text…> [--thread <id>]" },
+      {
+        name: "preset",
+        summary: "Print the exact prompt a preset button (Status, Ultrastatus, Donkey, Revise) would send to a thread",
+        usage: "bb jb-flow preset <status|ultrastatus|donkey|revise> [--self|<thread-id>]",
+      },
       { name: "needs-me", summary: "List threads waiting on you", usage: "bb jb-flow needs-me [--json]" },
       { name: "states", summary: "Every live thread's state (Running, Needs me, Autopilot, Ready) and why", usage: "bb jb-flow states [--json]" },
       { name: "moves", summary: "Recent section moves and what made them", usage: "bb jb-flow moves [<thread-id>] [--json]" },
@@ -2017,6 +2038,15 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
               input: [{ type: "text", text, mentions: [] }],
             });
             return { exitCode: 0, stdout: `Sent to ${target}.` };
+          }
+          case "preset": {
+            // What the button sends, printed for the agent to follow (the /status, /ultrastatus, /donkey and /revise skills).
+            // The chat's Ultrastatus button puts the report on the status board as an update, so this does too.
+            const preset = PRESETS.find((name) => name === args[0]);
+            const threadId = resolveThread(args[1] ?? "--self");
+            if (preset === undefined || threadId === undefined) break;
+            const { text } = await presetRequest(threadId, preset, preset === "ultrastatus" ? "update" : null);
+            return { exitCode: 0, stdout: text };
           }
           case "needs-me": {
             const threads = await focus.needsMe();
