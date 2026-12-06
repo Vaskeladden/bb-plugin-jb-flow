@@ -1569,7 +1569,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     "  bb jb-flow focused [--json]                          The thread focused in BB",
     "  bb jb-flow stop [<thread-id>|--focused]",
     "  bb jb-flow tell <text…> [--thread <id>]              Send a message (default: focused thread)",
-    "  bb jb-flow preset <status|ultrastatus|donkey|revise> [--self|<thread-id>]  Print what that button would send",
+    "  bb jb-flow preset <status|ultrastatus|donkey|revise> [--self|<thread-id>]",
+    "                                                       Print what that button would send",
     "  bb jb-flow needs-me [--json]                         Threads waiting on you",
     "  bb jb-flow states [--json]                           Every thread's state and why, with counts",
     "  bb jb-flow next                                      Open the next thread that needs you",
@@ -2047,8 +2048,13 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
             // The chat's Ultrastatus button puts the report on the status board as an update, so this does too.
             const preset = PRESETS.find((name) => name === args[0]);
             const threadId = resolveThread(args[1] ?? "--self");
-            if (preset === undefined || threadId === undefined) break;
+            if (preset === undefined || threadId === undefined || args.length > 2 || noteIndex !== -1) break;
+            await bb.sdk.threads.get({ threadId }); // A wrong id fails here for every preset, Donkey included.
             const { text } = await presetRequest(threadId, preset, preset === "ultrastatus" ? "update" : null);
+            // The Donkey button sends through thread_reply, which refuses a longer prompt.
+            if (preset === "donkey" && text.length > THREAD_REPLY_MAX) {
+              return { exitCode: 1, stderr: `The Donkey prompt is ${text.length} characters; the button sends at most ${THREAD_REPLY_MAX}. Shorten it in Settings → JB Flow.` };
+            }
             return { exitCode: 0, stdout: text };
           }
           case "needs-me": {

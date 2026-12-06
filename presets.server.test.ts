@@ -98,6 +98,15 @@ it("shows the usage for an unknown preset, or outside a thread", async () => {
   expect(unknown.exitCode).toBe(1);
   expect(unknown.stderr).toContain("bb jb-flow preset <status|ultrastatus|donkey|revise>");
   expect((await harness.runCli(["preset", "status", "--self"], {})).exitCode).toBe(1);
+  // One thread only: a second selector is not silently ignored.
+  expect((await harness.runCli(["preset", "ultrastatus", "--self", "t2"], { threadId: "t1" })).exitCode).toBe(1);
+  // A thread bb doesn't know fails for every preset, Donkey included.
+  harness.sdk.stub("threads.get", async () => {
+    throw new Error("thread not found");
+  });
+  const missing = await harness.runCli(["preset", "donkey", "thr_missing"], {});
+  expect(missing.exitCode).toBe(1);
+  expect(missing.stderr).toContain("thread not found");
 });
 
 it("hands the preset skills to every thread's agent, each from a skills/ folder", async () => {
@@ -111,4 +120,11 @@ it("hands the preset skills to every thread's agent, each from a skills/ folder"
   expect(config.tools.map((tool: { name: string }) => tool.name)).toContain("snooze_thread");
   // Claude Code keeps /status for its own command.
   expect(config.skills).not.toContain("status");
+});
+
+it("refuses a Donkey prompt longer than the button may send", async () => {
+  const { preset } = await boot({ settings: { donkeyPrompt: "x".repeat(8001) } });
+  const result = await preset("donkey", "--self");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("at most 8000");
 });

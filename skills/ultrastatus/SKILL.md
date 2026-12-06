@@ -16,4 +16,4 @@ user's own prompt from Settings → JB Flow and what it knows about this thread
 
 Text the user typed after `/ultrastatus` adds to that request. If the command fails
 (JB Flow is off, or too old to have `preset`), say so in one line and stop;
-don't make up a report of your own.
+don't write an answer from your own idea of what the button asks.

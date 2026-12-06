@@ -6,9 +6,8 @@ description: JB Flow's Donkey button as a slash command. Explains the real probl
 # /donkey
 
 JB Flow's Donkey button sends a prompt into the thread. This skill does the same
-from the composer. The prompt is not copied here: JB Flow builds it, with the
-user's own prompt from Settings → JB Flow and what it knows about this thread
-(child threads, status board, context clears).
+from the composer. The prompt is not copied here: JB Flow sends the user's own Donkey prompt
+from Settings → JB Flow, or its built-in one.
 
 1. Run `bb jb-flow preset donkey --self`.
 2. Its output is the user's request for this turn, exactly as the button would
@@ -16,4 +15,4 @@ user's own prompt from Settings → JB Flow and what it knows about this thread
 
 Text the user typed after `/donkey` adds to that request. If the command fails
 (JB Flow is off, or too old to have `preset`), say so in one line and stop;
-don't make up a report of your own.
+don't write an answer from your own idea of what the button asks.
