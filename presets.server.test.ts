@@ -1,9 +1,12 @@
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createFakePluginHost, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { expect, it } from "vitest";
 import plugin from "./server";
 import { DEFAULT_DONKEY_PROMPT, DEFAULT_STATUS_PROMPT, DEFAULT_ULTRASTATUS_PROMPT, defaultRevisePrompt, donkeyPrompt } from "./status-prompt";
 
-// `bb jb-flow preset <name>` backs the /status, /ultrastatus, /donkey and /revise
+// `bb jb-flow preset <name>` backs the /update-status, /ultrastatus, /donkey and /revise
 // skills. It must print exactly what the button sends into the same thread.
 
 async function boot(options: { settings?: Record<string, string>; children?: boolean; board?: string | null; providerId?: string } = {}) {
@@ -95,4 +98,17 @@ it("shows the usage for an unknown preset, or outside a thread", async () => {
   expect(unknown.exitCode).toBe(1);
   expect(unknown.stderr).toContain("bb jb-flow preset <status|ultrastatus|donkey|revise>");
   expect((await harness.runCli(["preset", "status", "--self"], {})).exitCode).toBe(1);
+});
+
+it("hands the preset skills to every thread's agent, each from a skills/ folder", async () => {
+  // bb drops the whole configuration (tools too) when it names a skill the plugin lacks.
+  const skills = join(dirname(fileURLToPath(import.meta.url)), "skills");
+  const folders = readdirSync(skills).filter((name) => existsSync(join(skills, name, "SKILL.md")));
+  const { bb, harness } = createFakePluginHost({ pluginId: "jb-flow", agentSkillIds: folders });
+  await plugin(bb);
+  const config = await harness.resolveAgentConfiguration(makePluginAgentConfigurationContext());
+  expect(config.skills).toEqual(expect.arrayContaining(["jb-flow", "update-status", "ultrastatus", "donkey", "revise"]));
+  expect(config.tools.map((tool: { name: string }) => tool.name)).toContain("snooze_thread");
+  // Claude Code keeps /status for its own command.
+  expect(config.skills).not.toContain("status");
 });

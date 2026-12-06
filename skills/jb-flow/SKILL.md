@@ -173,5 +173,5 @@ When the list is steps for you to run and ends with "Reply **go** for all, or **
 prints the exact prompt that button in the thread's activity card would send:
 the user's prompt setting (or the built-in one), plus the child threads,
 context clear and status board for Status and Ultrastatus, and the reviewer
-for the thread's agent for Revise. The `/status`, `/ultrastatus`, `/donkey`
+for the thread's agent for Revise. The `/update-status`, `/ultrastatus`, `/donkey`
 and `/revise` skills run it for the current thread and follow its output.

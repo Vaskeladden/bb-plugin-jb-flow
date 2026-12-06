@@ -270,8 +270,9 @@ history only after its latest clear, however it was cleared (also `bb thread cle
 what the thread asks you, and each child's last report for its own clear. **Update status** and
 **Ultrastatus** tell the agent where the clear is and that the job starts there, and the first Ultrastatus
 after it starts a new status board instead of updating the old job's.
-The presets are slash commands too: type `/status`, `/ultrastatus`, `/donkey` or `/revise` in the message field
-of any thread (Claude, Codex or another agent) and the agent does what the button asks. The skills hold no prompt
+The presets are slash commands too: type `/update-status`, `/ultrastatus`, `/donkey` or `/revise` in the message
+field of any thread (Claude, Codex or another agent) and the agent does what the button asks. Status is
+`/update-status` because Claude Code keeps `/status` for its own command. The skills hold no prompt
 of their own; each runs `bb jb-flow preset <name> --self`, which prints the text that button would send to that
 thread, with your prompt settings, child threads, context clear and status board filled in. Like the chat's
 Ultrastatus button, `/ultrastatus` runs in the thread itself and updates the board that is there.

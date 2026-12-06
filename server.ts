@@ -43,6 +43,8 @@ const DAY_MS = 86_400_000;
 // The preset buttons in a thread's activity card, by the name `bb jb-flow preset` and its skills use.
 const PRESETS = ["status", "ultrastatus", "donkey", "revise"] as const;
 type Preset = (typeof PRESETS)[number];
+// The skills that run them as slash commands. Status is /update-status: Claude Code keeps /status for its own command.
+const PRESET_SKILLS = ["update-status", "ultrastatus", "donkey", "revise"] as const;
 
 const snoozeSchema = z.object({
   until: z.number(),
@@ -1067,7 +1069,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
   /**
    * The text a preset button sends into a thread, with the user's prompt settings,
    * the thread's child threads, its latest context clear and its status board
-   * filled in. The buttons and `bb jb-flow preset` (the /status, /ultrastatus,
+   * filled in. The buttons and `bb jb-flow preset` (the /update-status, /ultrastatus,
    * /donkey and /revise skills) both read it here, so they never drift apart.
    * `board` is where an Ultrastatus goes on the status board; the chat's button asks for "update".
    */
@@ -1548,7 +1550,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
   });
   bb.agents.configure(() => ({
     tools: ["snooze_thread", "unsnooze_thread", "wait_for_ci", "wait_for_run", "pr_status", ...(agentSettings.declaredState ? ["thread_state"] : [])],
-    skills: [],
+    // A plugin that configures agents gets only the skills it names here into a thread.
+    skills: ["jb-flow", ...PRESET_SKILLS],
     ...(agentSettings.autoStatus && agentSettings.threadMonitor
       ? { instructions: handBackInstructions(agentSettings.statusPrompt) }
       : {}),
@@ -2040,7 +2043,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
             return { exitCode: 0, stdout: `Sent to ${target}.` };
           }
           case "preset": {
-            // What the button sends, printed for the agent to follow (the /status, /ultrastatus, /donkey and /revise skills).
+            // What the button sends, printed for the agent to follow (the /update-status, /ultrastatus, /donkey and /revise skills).
             // The chat's Ultrastatus button puts the report on the status board as an update, so this does too.
             const preset = PRESETS.find((name) => name === args[0]);
             const threadId = resolveThread(args[1] ?? "--self");
