@@ -17,6 +17,7 @@ export default defineConfig({
       "thread-status.test.ts",
       "status-copies.test.ts",
       "server-clear.test.ts",
+      "thread-state.server.test.ts",
       "presets.server.test.ts",
       "family-notes.server.test.ts",
       "thread-states.test.ts",

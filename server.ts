@@ -1478,6 +1478,11 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     parameters: z.object({
       state: z.enum(DECLARED_STATES),
       note: z.string().max(200).optional().describe("What you need or wait for, in a few words"),
+      // Passed through for other plugins that read the call from the thread's events (a question
+      // gate); not stored. Lenient: a bad value is dropped, never rejecting the state.
+      rows: z.array(z.string()).optional().catch(undefined).describe("With needs_you: ids of the rules or policy rows the question falls under, if your setup has them"),
+      keys: z.array(z.string()).optional().catch(undefined).describe("With needs_you: exact ids of the work the question is about (kind:value)"),
+      reason: z.string().optional().catch(undefined).describe("With needs_you: why the user has to answer: what you checked"),
     }),
     async execute({ state, note }, ctx) {
       if (!(await settings.get()).declaredState) return "Thread state is switched off in JB Flow's settings; nothing recorded.";
