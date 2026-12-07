@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import plugin from "./server";
 import { DEFAULT_DONKEY_PROMPT, DEFAULT_STATUS_PROMPT, DEFAULT_ULTRASTATUS_PROMPT, defaultRevisePrompt, donkeyPrompt } from "./status-prompt";
 
-// `bb jb-flow preset <name>` backs the /update-status, /ultrastatus, /donkey and /revise
+// `bb jb-flow preset <name>` backs the /bb-status, /bb-ultrastatus, /bb-donkey and /bb-revise
 // skills. It must print exactly what the button sends into the same thread.
 
 async function boot(options: { settings?: Record<string, string>; children?: boolean; board?: string | null; providerId?: string } = {}) {
@@ -116,9 +116,10 @@ it("hands the preset skills to every thread's agent, each from a skills/ folder"
   const { bb, harness } = createFakePluginHost({ pluginId: "jb-flow", agentSkillIds: folders });
   await plugin(bb);
   const config = await harness.resolveAgentConfiguration(makePluginAgentConfigurationContext());
-  expect(config.skills).toEqual(expect.arrayContaining(["jb-flow", "update-status", "ultrastatus", "donkey", "revise"]));
+  expect(config.skills).toEqual(expect.arrayContaining(["bb-jb-flow", "bb-status", "bb-ultrastatus", "bb-donkey", "bb-revise"]));
   expect(config.tools.map((tool: { name: string }) => tool.name)).toContain("snooze_thread");
-  // Claude Code keeps /status for its own command.
+  // Every skill carries the bb- prefix; Claude Code keeps /status for its own command.
+  expect(config.skills.every((skill: string) => skill.startsWith("bb-"))).toBe(true);
   expect(config.skills).not.toContain("status");
 });
 
