@@ -541,6 +541,26 @@ it("requests the actual Status prompt only on click and leaves the composer draf
   expect(slot.inspection.composer.text).toBe("My unsent draft");
   slot.lifecycle.unmount();
 });
+it("leaves one empty slot for other plugins' buttons, keyed by the card's thread", async () => {
+  const slot = renderSlot(
+    { component: LiveActivityBanner },
+    { runningSince: {} },
+    {
+      settings: { threadMonitor: true },
+      composer: { scope: { kind: "thread", threadId: "t1" }, isRunning: false },
+      sdk: { subscribe: () => () => {}, threads: { timeline: async () => ({ ...snapshot, activeBackgroundCommands: [], pendingTodos: null }) } },
+      rpc: { thread_status: () => savedMonitor },
+    },
+  );
+  await slot.findByText("Review the design");
+  const actions = slot.container.querySelectorAll("[data-jb-flow-thread-actions]");
+  expect(actions).toHaveLength(1);
+  expect(actions[0].getAttribute("data-jb-flow-thread-actions")).toBe("t1");
+  // It sits in the heading's button row, next to Status and Donkey.
+  expect(actions[0].closest(".jf-live-heading")).not.toBeNull();
+  expect(actions[0].childElementCount).toBe(0);
+  slot.lifecycle.unmount();
+});
 it("answers the Status and Donkey shortcuts for the focused thread, one request at a time", async () => {
   let finish: () => void = () => {};
   const request = vi.fn(
