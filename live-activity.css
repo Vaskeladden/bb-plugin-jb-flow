@@ -10,10 +10,13 @@
   background: var(--card);
   box-shadow: none;
 }
+/* Buttons that do not fit wrap onto another row at any width, never past the card's clipped edge. */
 .jf-live-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 11px;
+  row-gap: 8px;
 }
 .jf-live-orbit {
   position: relative;
@@ -871,7 +874,7 @@
   border-radius: 12px;
 }
 .jf-live-card[data-collapsed="true"] .jf-live-heading {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
   min-height: 36px;
 }
@@ -957,6 +960,25 @@
   background: transparent;
   color: var(--muted-foreground);
   font-weight: 500;
+}
+/* Buttons other plugins render into the card's heading flow as its own buttons. */
+.jf-live-plugin-actions {
+  display: contents;
+}
+/* A rainbow border on a quiet button; the rest stays as the quiet button looks. */
+.jf-monitor-update-rainbow {
+  position: relative;
+  border-color: transparent;
+}
+.jf-monitor-update-rainbow::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ef4444, #f59e0b, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
 }
 .jf-monitor-update.jf-monitor-update-quiet:hover {
   background: var(--accent);

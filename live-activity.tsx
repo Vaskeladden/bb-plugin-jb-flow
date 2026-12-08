@@ -788,6 +788,10 @@ export function ActivityCard({
             Revise
           </button>
         )}
+        {/* Other plugins put a thread's own buttons here (Vaskeladden's campaign cleanup). They find the slot by its
+            thread id, render into it with a portal and use this card's button classes, so the buttons look like
+            Status and Donkey. Empty, it takes no room. */}
+        <span className="jf-live-plugin-actions" data-jb-flow-thread-actions={threadId} />
         {!running && onClear && (
           <button
             type="button"
