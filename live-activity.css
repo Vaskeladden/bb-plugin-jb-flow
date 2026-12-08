@@ -10,10 +10,13 @@
   background: var(--card);
   box-shadow: none;
 }
+/* Buttons that do not fit wrap onto another row at any width, never past the card's clipped edge. */
 .jf-live-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 11px;
+  row-gap: 8px;
 }
 .jf-live-orbit {
   position: relative;
@@ -871,7 +874,7 @@
   border-radius: 12px;
 }
 .jf-live-card[data-collapsed="true"] .jf-live-heading {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
   min-height: 36px;
 }
