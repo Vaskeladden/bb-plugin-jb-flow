@@ -2,6 +2,10 @@
 // section unless the caller names one, so a thread an agent spawns, a forked
 // thread and an automation's run all land in Unassigned, away from the work
 // they belong to. A new thread goes where the thread it came from is.
+// A child of a thread in Snoozed is not placed here: it goes to sleep with
+// its parent (snooze-section.ts) and wakes into the parent's section.
+
+import { sleepingAncestor } from "./snooze-section.ts";
 
 /** The fields of a thread this rule reads. */
 export type PlacedThread = {
@@ -59,4 +63,16 @@ export function automationCreator(threadId: string, firstMessage: string | null,
   const named = /\[bb automation [a-z-]+:([\w-]+)\]/.exec(firstMessage ?? "")?.[1];
   const automation = automations.find((candidate) => candidate.lastRunThreadId === threadId) ?? automations.find((candidate) => candidate.id === named);
   return automation?.createdByThreadId ?? null;
+}
+
+/**
+ * Does a new thread sleep with an ancestor in Snoozed? Then it is not placed
+ * in a section: the snoozed-family rule puts it in Snoozed with its parent.
+ * Only parent links count: a fork of a snoozed thread is not its child in the
+ * sidebar, so it cannot be left cut off, and goes to the section the thread
+ * it was forked from was snoozed from.
+ */
+export function sleepsWithParent(thread: PlacedThread, threads: ReadonlyMap<string, PlacedThread>, snoozedSectionId: string | null): boolean {
+  if (snoozedSectionId === null) return false;
+  return sleepingAncestor(thread.id, (id) => threads.get(id)?.parentThreadId, (id) => threads.get(id)?.sectionId === snoozedSectionId) !== null;
 }

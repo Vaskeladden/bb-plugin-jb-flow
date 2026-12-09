@@ -78,6 +78,14 @@ schedule checks for due snoozes. A due thread goes back to the section it came
 from and is marked unread. If a note was given, the note is sent to the thread
 as a prompt ("⏰ Snooze reminder: …").
 
+A snoozed thread's children and grandchildren go with it into Snoozed, so none
+is left cut off in the old section, and come back with it when it wakes: each to
+its own section, or to its parent's when it has none. They get no timer or
+reminder of their own. A child spawned under a snoozed thread lands in Snoozed
+too. A child with its own snooze keeps its timer; if that runs out while a
+parent still sleeps, it stays in Snoozed and wakes with the parent. A child
+moved out of Snoozed while its parent sleeps is moved back within a minute.
+
 - From inside a thread, prefer the `snooze_thread` agent tool: `{ when, note? }`,
   and `unsnooze_thread` to wake it. Never move a snoozed thread out of Snoozed
   yourself: only unsnooze puts it back in the section it came from.

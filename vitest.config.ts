@@ -20,6 +20,7 @@ export default defineConfig({
       "thread-state.server.test.ts",
       "presets.server.test.ts",
       "family-notes.server.test.ts",
+      "snooze-family.server.test.ts",
       "thread-states.test.ts",
       "section-order.test.ts",
       "palette.ui.test.tsx",

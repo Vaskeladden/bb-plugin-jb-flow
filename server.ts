@@ -1,6 +1,6 @@
 import { everyThread } from "./all-threads";
-import { sectionOnWake, sectionSnoozedFrom } from "./snooze-section";
-import { automationCreator, sectionForNewThread, type AutomationOrigin } from "./spawn-section";
+import { planFamilySnooze, sectionOnWake, sectionSnoozedFrom, type Follower } from "./snooze-section";
+import { automationCreator, sectionForNewThread, sleepsWithParent, type AutomationOrigin } from "./spawn-section";
 import { createWorkspaceStorage } from "./workspace-storage";
 import { lastReply } from "./turn-reply";
 import { beforeClear, latestClear, outputSinceClear } from "./context-clear";
@@ -51,6 +51,8 @@ const snoozeSchema = z.object({
   note: z.string().nullable(),
   fromSectionId: z.string().nullable(),
   snoozedAt: z.number(),
+  /** Set when the thread sleeps only because this ancestor does (snooze-section.ts); `until` is that ancestor's. */
+  withThreadId: z.string().optional(),
 });
 export type Snooze = z.infer<typeof snoozeSchema>;
 
@@ -501,6 +503,20 @@ export default async function plugin(bb: BbPluginApi) {
   async function getSnoozes(): Promise<Record<string, Snooze>> {
     return (await bb.storage.kv.get<Record<string, Snooze>>("snoozes")) ?? {};
   }
+  async function getFollowers(): Promise<Record<string, Follower>> {
+    return (await bb.storage.kv.get<Record<string, Follower>>("snoozeFollowers")) ?? {};
+  }
+  /** Own snoozes plus the threads sleeping with an ancestor, as the sidebar, palette and Catch up read them. */
+  async function snoozesWithFamily(): Promise<Record<string, Snooze>> {
+    const [own, followers] = await Promise.all([getSnoozes(), getFollowers()]);
+    const all = { ...own };
+    for (const [threadId, follower] of Object.entries(followers)) {
+      const anchor = own[follower.followsThreadId];
+      if (all[threadId] !== undefined || anchor === undefined) continue;
+      all[threadId] = { until: anchor.until, note: null, fromSectionId: follower.fromSectionId, snoozedAt: follower.at, withThreadId: follower.followsThreadId };
+    }
+    return all;
+  }
   async function getTags(): Promise<Record<string, string[]>> {
     return (await bb.storage.kv.get<Record<string, string[]>>("tags")) ?? {};
   }
@@ -623,18 +639,23 @@ export default async function plugin(bb: BbPluginApi) {
     const thread = await bb.sdk.threads.get({ threadId });
     const snoozes = await getSnoozes();
     const previous = snoozes[threadId];
+    // Already asleep with an ancestor: its own timer takes over, with the section it came from.
+    const follower = (await getFollowers())[threadId];
     const record: Snooze = {
       until,
       note: note?.trim() || null,
       // Re-snoozing keeps the section the thread originally came from.
-      fromSectionId: sectionSnoozedFrom(previous?.fromSectionId, thread.sectionId, sectionId),
+      fromSectionId: sectionSnoozedFrom(previous?.fromSectionId ?? follower?.fromSectionId, thread.sectionId, sectionId),
       snoozedAt: Date.now(),
     };
     await bb.sdk.threads.update({ threadId, sectionId });
     await updateSnoozes((all) => {
       all[threadId] = record;
     });
+    if (follower !== undefined) await updateFollowers((all) => void delete all[threadId]);
     changed();
+    // Its children and grandchildren go with it.
+    await reconcileFamilies().catch((error) => bb.log.warn(`children of ${threadId} could not follow it into Snoozed: ${String(error)}`));
     return record;
   }
 
@@ -670,6 +691,8 @@ export default async function plugin(bb: BbPluginApi) {
       delete all[threadId];
     });
     changed();
+    // Its children come back with it; under an ancestor that still sleeps, it stays in Snoozed itself.
+    await reconcileFamilies().catch((error) => bb.log.warn(`children of ${threadId} could not wake with it: ${String(error)}`));
     return true;
   }
 
@@ -712,6 +735,16 @@ export default async function plugin(bb: BbPluginApi) {
       changed();
     }
     return woken;
+  }
+
+  function updateFollowers(apply: (followers: Record<string, Follower>) => void): Promise<void> {
+    const run = snoozeLock.then(async () => {
+      const followers = await getFollowers();
+      apply(followers);
+      await bb.storage.kv.set("snoozeFollowers", followers);
+    });
+    snoozeLock = run.catch(() => undefined);
+    return run;
   }
 
   // --- digest ---------------------------------------------------------------
@@ -976,10 +1009,15 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
         .sort((a, b) => a.createdAt - b.createdAt);
       if (waiting.length === 0) return 0;
       const index = new Map(all.map((thread) => [thread.id, thread]));
-      const [snoozedSection, snoozes, sections] = await Promise.all([findSnoozedSection(), getSnoozes(), bb.sdk.threadSections.list()]);
+      // One after another: a read that throws must not leave the others' promises unhandled.
+      const snoozedSection = await findSnoozedSection();
+      const snoozes = await getSnoozes();
+      const sections = await bb.sdk.threadSections.list();
       const automations = new Map<string, Promise<AutomationOrigin[]>>();
       let placed = 0;
       for (const thread of waiting) {
+        // Under a snoozed parent: reconcileFamilies puts it in Snoozed, to wake with the parent.
+        if (sleepsWithParent(thread, index, snoozedSection)) continue;
         let origin: string | null = null;
         if (thread.originPluginId === "automations") {
           if (!automations.has(thread.projectId)) automations.set(thread.projectId, automationsOf(thread.projectId));
@@ -998,11 +1036,62 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
     return run;
   }
 
+  // --- a snoozed thread's family --------------------------------------------
+
+  // Every live thread under a thread in Snoozed sits in Snoozed too, and comes
+  // back when its ancestors wake (snooze-section.ts). Runs after every snooze
+  // and wake, for every new thread, every minute and at start, so a child
+  // left outside (spawned under a sleeping parent, moved out by hand, or
+  // snoozed before this rule) is brought in.
+  function reconcileFamilies(): Promise<number> {
+    const run = placeLock.then(async () => {
+      const snoozedSection = await findSnoozedSection();
+      const followers = await getFollowers();
+      if (snoozedSection === null && Object.keys(followers).length === 0) return 0;
+      const live = (await everyThread((page) => bb.sdk.threads.list(page))).filter((thread) => thread.archivedAt === null && thread.deletedAt === null);
+      const own = await getSnoozes();
+      const sections = await bb.sdk.threadSections.list();
+      const moves = planFamilySnooze(live, snoozedSection, new Set(Object.keys(own)), followers, sections.map((section) => section.id));
+      if (moves.length === 0) return 0;
+      const sleeping: Record<string, Follower> = {};
+      const done = new Set<string>();
+      let moved = 0;
+      for (const move of moves) {
+        try {
+          if (move.kind === "sleep") {
+            await moveThread(move.threadId, snoozedSection, `follows ${move.followsThreadId} into Snoozed`);
+            sleeping[move.threadId] = { followsThreadId: move.followsThreadId, fromSectionId: move.fromSectionId, at: Date.now() };
+            moved += 1;
+          } else if (move.kind === "wake") {
+            await moveThread(move.threadId, move.toSectionId, "woke with its parent");
+            moved += 1;
+          }
+          done.add(move.threadId);
+        } catch (error) {
+          bb.log.warn(`could not ${move.kind} ${move.threadId} with its family: ${String(error)}`);
+        }
+      }
+      await updateFollowers((all) => {
+        for (const threadId of done) delete all[threadId];
+        Object.assign(all, sleeping);
+      });
+      changed();
+      return moved;
+    });
+    placeLock = run.catch(() => undefined);
+    return run;
+  }
+  void reconcileFamilies()
+    .then((moved) => moved > 0 && bb.log.info(`moved ${moved} thread(s) to sleep or wake with their snoozed parents`))
+    .catch((error) => bb.log.warn(`could not line up snoozed families at start: ${String(error)}`));
+
   const placeRetries = new Set<ReturnType<typeof setTimeout>>();
   bb.onDispose(() => placeRetries.forEach(clearTimeout));
   bb.events.on("thread.created", ({ thread }) => {
     const place = () => placeThreads((candidate) => candidate.id === thread.id);
     const failed = (error: unknown) => bb.log.warn(`could not place new thread ${thread.id} in a section: ${String(error)}`);
+    // A child of a snoozed parent goes to sleep with it.
+    if (thread.parentThreadId) reconcileFamilies().catch((error) => bb.log.warn(`could not snooze new thread ${thread.id} with its parent: ${String(error)}`));
     place().then((placed) => {
       // An automation records its run a moment after it creates the thread.
       if (placed > 0 || thread.originPluginId !== "automations") return;
@@ -1145,7 +1234,7 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       projectShortNames: localConfig.projectShortNames,
       stripProjectPrefixes: localConfig.stripProjectPrefixes,
       snoozedSectionId: await findSnoozedSection(),
-      snoozes: await getSnoozes(),
+      snoozes: await snoozesWithFamily(),
       tags: await getTags(),
     };
   }
@@ -1363,6 +1452,8 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
   bb.background.schedule("wake-snoozed", "* * * * *", async () => {
     const woken = await wakeDue();
     if (woken > 0) bb.log.info(`woke ${woken} snoozed thread(s)`);
+    const moved = await reconcileFamilies();
+    if (moved > 0) bb.log.info(`moved ${moved} thread(s) to sleep or wake with their snoozed parents`);
   });
   bb.background.schedule("stale-digest", "0 8 * * 1-5", async () => {
     const digest = await buildDigest();
@@ -1436,9 +1527,13 @@ async function yourMove({ withAsk = true }: { withAsk?: boolean } = {}) {
       "When the user asks to unsnooze or wake this thread, call unsnooze_thread. Never move a snoozed thread out of Snoozed yourself (bb thread update, section changes): that loses the section it came from.",
     parameters: z.object({}),
     async execute(_input, ctx) {
-      return (await unsnooze(ctx.threadId))
-        ? "Woke this thread; it is back in the section it was snoozed from."
-        : "This thread is not snoozed.";
+      if (!(await unsnooze(ctx.threadId))) {
+        const follower = (await getFollowers())[ctx.threadId];
+        return follower ? `This thread sleeps with ${follower.followsThreadId}, a snoozed parent; it wakes when that thread does.` : "This thread is not snoozed.";
+      }
+      return (await getFollowers())[ctx.threadId]
+        ? "Its own snooze is off, but a parent thread is still snoozed, so it stays in Snoozed and wakes with that parent."
+        : "Woke this thread; it is back in the section it was snoozed from.";
     },
   });
   bb.agents.registerTool({

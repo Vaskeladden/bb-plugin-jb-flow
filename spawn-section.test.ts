@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { automationCreator, sectionForNewThread, type PlacedThread } from "./spawn-section.ts";
+import { automationCreator, sectionForNewThread, sleepsWithParent, type PlacedThread } from "./spawn-section.ts";
 
 const SNOOZED = "sec_snoozed";
 const thread = (id: string, sectionId: string | null, parentThreadId: string | null = null, sourceThreadId: string | null = null): PlacedThread => ({ id, sectionId, parentThreadId, sourceThreadId });
@@ -61,4 +61,21 @@ test("an automation's run finds its creator through the last run or the first me
   assert.equal(automationCreator("thr_new", "[bb automation due:auto_two-x] Check", automations), "thr_two");
   assert.equal(automationCreator("thr_new", "Refresh the board", automations), null);
   assert.equal(automationCreator("thr_new", "[bb automation due:auto_gone] Check", automations), null);
+});
+
+test("a child spawned under a snoozed parent or grandparent is left to sleep with it, not placed in the old section", () => {
+  const child = thread("child", null, "parent");
+  const grandchild = thread("grandchild", null, "child");
+  const threads = index(thread("parent", SNOOZED), child, grandchild);
+  assert.equal(sleepsWithParent(child, threads, SNOOZED), true);
+  assert.equal(sleepsWithParent(grandchild, index(thread("parent", SNOOZED), thread("child", SNOOZED, "parent"), grandchild), SNOOZED), true);
+  assert.equal(sleepsWithParent(child, index(thread("parent", "sec_infra"), child), SNOOZED), false);
+  assert.equal(sleepsWithParent(child, threads, null), false);
+});
+
+test("a fork of a snoozed thread is not its child: it is placed in the section the source was snoozed from", () => {
+  const fork = thread("fork", null, null, "source");
+  const threads = index(thread("source", SNOOZED), fork);
+  assert.equal(sleepsWithParent(fork, threads, SNOOZED), false);
+  assert.equal(sectionForNewThread(fork, null, threads, SNOOZED, () => "sec_infra"), "sec_infra");
 });
