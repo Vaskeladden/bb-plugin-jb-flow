@@ -561,6 +561,22 @@ it("leaves one empty slot for other plugins' buttons, keyed by the card's thread
   expect(actions[0].childElementCount).toBe(0);
   slot.lifecycle.unmount();
 });
+it("hides the slot with Status while the agent works", async () => {
+  const slot = renderSlot(
+    { component: LiveActivityBanner },
+    { runningSince: { t1: { since: 1000 } } },
+    {
+      settings: { threadMonitor: true },
+      composer: { scope: { kind: "thread", threadId: "t1" }, isRunning: true },
+      sdk: { subscribe: () => () => {}, threads: { timeline: async () => snapshot } },
+      rpc: { thread_status: () => savedMonitor },
+    },
+  );
+  await slot.findByRole("region", { name: "Agent activity" });
+  expect(slot.queryByRole("button", { name: "Status" })).toBeNull();
+  expect(slot.container.querySelector("[data-jb-flow-thread-actions]")).toBeNull();
+  slot.lifecycle.unmount();
+});
 it("answers the Status and Donkey shortcuts for the focused thread, one request at a time", async () => {
   let finish: () => void = () => {};
   const request = vi.fn(
