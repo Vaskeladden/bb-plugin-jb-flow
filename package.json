@@ -58,6 +58,11 @@
     "vaul": "^1.1.2",
     "vitest": "^5.0.4"
   },
+  "overrides": {
+    "@get-bb/plugin-sdk@0.6.54": {
+      "hono": "$hono"
+    }
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test when.test.ts context-clear.test.ts limits.test.ts prs.test.ts awaiting.test.ts turn-reply.test.ts git-clean.test.ts decisions.test.ts releases.test.ts runs.test.ts github.test.ts hub-model.test.ts pr-hub.test.ts watchers.test.ts ci-watch.test.ts unreleased.test.ts lanes.test.ts studio-model.test.ts palette-model.test.ts catch-up-model.test.ts generic.test.ts all-threads.test.ts service-stop.test.ts stop-agent.test.ts snooze-section.test.ts family-notes.test.ts spawn-section.test.ts progress-fence.test.ts && npm run test:ui",
